@@ -10,6 +10,7 @@ import {
   type TgaRepair,
   type TgaSignupWrite,
   type TgaStore,
+  type TgaUpsertOutcome,
 } from './tga-store.js';
 
 export class DrizzleTgaStore implements TgaStore {
@@ -30,6 +31,7 @@ export class DrizzleTgaStore implements TgaStore {
         channelId: event.channelId,
         messageId: event.messageId,
         budgetCents: event.budgetCents,
+        inviteOnly: event.inviteOnly,
         createdAt: event.createdAt,
       });
     } catch (error) {
@@ -83,9 +85,56 @@ export class DrizzleTgaStore implements TgaStore {
       .where(eq(tgaEvents.id, eventId));
   }
 
-  async upsertParticipant(
-    signup: TgaSignupWrite,
-  ): Promise<'inserted' | 'updated'> {
+  async importParticipants(
+    eventId: string,
+    userIds: readonly string[],
+  ): Promise<string[] | null> {
+    return this.#db.transaction(async (tx) => {
+      const locked = await tx
+        .select({ id: tgaEvents.id })
+        .from(tgaEvents)
+        .where(and(eq(tgaEvents.id, eventId), eq(tgaEvents.status, 'open')))
+        .for('update');
+      if (locked.length === 0) {
+        return null;
+      }
+
+      await tx
+        .update(tgaEvents)
+        .set({ inviteOnly: true })
+        .where(eq(tgaEvents.id, eventId));
+
+      const uniqueUserIds = [...new Set(userIds)];
+      if (uniqueUserIds.length === 0) {
+        return [];
+      }
+
+      const now = new Date();
+      const inserted = await tx
+        .insert(tgaParticipants)
+        .values(
+          uniqueUserIds.map((userId) => ({
+            eventId,
+            userId,
+            steamId64: null,
+            wishlistUrl: null,
+            dmDelivered: false,
+            giftBought: false,
+            giftIdeas: null,
+            joinedAt: now,
+          })),
+        )
+        .onConflictDoNothing({
+          target: [tgaParticipants.eventId, tgaParticipants.userId],
+        })
+        .returning({ userId: tgaParticipants.userId });
+
+      const insertedSet = new Set(inserted.map((row) => row.userId));
+      return uniqueUserIds.filter((userId) => insertedSet.has(userId));
+    });
+  }
+
+  async upsertParticipant(signup: TgaSignupWrite): Promise<TgaUpsertOutcome> {
     const existing = await this.getParticipant(signup.eventId, signup.userId);
     await this.#db
       .insert(tgaParticipants)
@@ -106,7 +155,10 @@ export class DrizzleTgaStore implements TgaStore {
           wishlistUrl: signup.wishlistUrl,
         },
       });
-    return existing ? 'updated' : 'inserted';
+    if (!existing) {
+      return 'inserted';
+    }
+    return existing.steamId64 === null ? 'linked' : 'updated';
   }
 
   async deleteParticipant(eventId: string, userId: string): Promise<boolean> {
@@ -164,7 +216,11 @@ export class DrizzleTgaStore implements TgaStore {
       }
 
       const signups = await tx
-        .select({ userId: tgaParticipants.userId })
+        .select({
+          userId: tgaParticipants.userId,
+          steamId64: tgaParticipants.steamId64,
+          wishlistUrl: tgaParticipants.wishlistUrl,
+        })
         .from(tgaParticipants)
         .where(eq(tgaParticipants.eventId, eventId));
       const targets = new Map(
@@ -172,7 +228,12 @@ export class DrizzleTgaStore implements TgaStore {
       );
       if (
         signups.length !== pairs.length ||
-        signups.some((signup) => !targets.has(signup.userId))
+        signups.some(
+          (signup) =>
+            !targets.has(signup.userId) ||
+            !signup.steamId64 ||
+            !signup.wishlistUrl,
+        )
       ) {
         return false;
       }
@@ -317,6 +378,7 @@ function toEvent(row: typeof tgaEvents.$inferSelect): TgaEventRecord {
     channelId: row.channelId,
     messageId: row.messageId,
     budgetCents: row.budgetCents,
+    inviteOnly: row.inviteOnly,
     createdAt: row.createdAt,
   };
 }

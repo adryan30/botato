@@ -1,22 +1,27 @@
 import { Subcommand } from '@sapphire/plugin-subcommands';
-import { EmbedBuilder, MessageFlags, type Client } from 'discord.js';
+import { EmbedBuilder, MessageFlags } from 'discord.js';
 import {
   formatBought,
   formatCancelled,
   formatClosedPost,
-  formatEnded,
   formatCreatePost,
   formatDrawAnnouncement,
+  formatEnded,
   formatJoined,
   formatLeft,
   formatPingResult,
+  formatPollPrompt,
   formatRemoved,
   formatShow,
   formatStatus,
   type TgaStatusTable,
 } from '../lib/copy.js';
 import { replyTga, tgaFailureContent } from '../lib/reply.js';
-import { joinButtonRow } from '../lib/signup-post.js';
+import {
+  joinButtonRow,
+  pollAnswerSelectRow,
+  updateSignupPost,
+} from '../lib/signup-post.js';
 
 export class TgaCommand extends Subcommand {
   public constructor(
@@ -28,6 +33,7 @@ export class TgaCommand extends Subcommand {
       description: 'Troca Generosa de Ativos',
       subcommands: [
         { name: 'create', chatInputRun: 'chatInputCreate' },
+        { name: 'import', chatInputRun: 'chatInputImport' },
         { name: 'join', chatInputRun: 'chatInputJoin' },
         { name: 'leave', chatInputRun: 'chatInputLeave' },
         { name: 'draw', chatInputRun: 'chatInputDraw' },
@@ -66,6 +72,27 @@ export class TgaCommand extends Subcommand {
                 .setRequired(false)
                 .setMinValue(1)
                 .setMaxValue(10_000),
+            )
+            .addStringOption((option) =>
+              option
+                .setName('enquete')
+                .setDescription(
+                  'Link ou ID de uma enquete do Discord para importar a lista',
+                )
+                .setRequired(false)
+                .setMaxLength(300),
+            ),
+        )
+        .addSubcommand((sub) =>
+          sub
+            .setName('import')
+            .setDescription('Importar participantes de uma enquete do Discord')
+            .addStringOption((option) =>
+              option
+                .setName('enquete')
+                .setDescription('Link ou ID da mensagem da enquete')
+                .setRequired(true)
+                .setMaxLength(300),
             ),
         )
         .addSubcommand((sub) =>
@@ -149,6 +176,14 @@ export class TgaCommand extends Subcommand {
     try {
       const reais = interaction.options.getInteger('orcamento');
       const budgetCents = reais === null ? null : reais * 100;
+      const pollInput = interaction.options.getString('enquete');
+      const poll = pollInput
+        ? await this.container.tga.inspectPoll({
+            guildId,
+            channelId,
+            pollInput,
+          })
+        : null;
       const event = await this.container.tga.createEvent({
         guildId,
         organizerId: interaction.user.id,
@@ -166,6 +201,48 @@ export class TgaCommand extends Subcommand {
       } catch (error) {
         this.#log(error);
       }
+      if (poll) {
+        await interaction.followUp({
+          content: formatPollPrompt(event.name, poll.question),
+          components: [pollAnswerSelectRow(event.id, poll)],
+          flags: MessageFlags.Ephemeral,
+        });
+      }
+    } catch (error) {
+      await replyTga(
+        interaction,
+        tgaFailureContent(error, (cause) => this.#log(cause)),
+        true,
+      );
+    }
+  }
+
+  public async chatInputImport(
+    interaction: Subcommand.ChatInputCommandInteraction,
+  ) {
+    const guildId = interaction.guildId;
+    const channelId = interaction.channelId;
+    if (!guildId || !channelId) {
+      await replyTga(
+        interaction,
+        'Use este comando num canal do servidor.',
+        true,
+      );
+      return;
+    }
+
+    await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+    try {
+      const { event, poll } = await this.container.tga.preparePollImport({
+        guildId,
+        organizerId: interaction.user.id,
+        channelId,
+        pollInput: interaction.options.getString('enquete', true),
+      });
+      await interaction.editReply({
+        content: formatPollPrompt(event.name, poll.question),
+        components: [pollAnswerSelectRow(event.id, poll)],
+      });
     } catch (error) {
       await replyTga(
         interaction,
@@ -238,11 +315,9 @@ export class TgaCommand extends Subcommand {
         guildId,
         organizerId: interaction.user.id,
       });
-      await closeSignupPost(
-        interaction.client,
-        result,
-        formatClosedPost(result.eventName, 'drawn'),
-      );
+      await updateSignupPost(interaction.client, result, {
+        content: formatClosedPost(result.eventName, 'drawn'),
+      });
       const announcement = formatDrawAnnouncement(result);
       const channel = interaction.channel;
       if (channel?.isTextBased() && !channel.isDMBased()) {
@@ -395,11 +470,9 @@ export class TgaCommand extends Subcommand {
         guildId,
         organizerId: interaction.user.id,
       });
-      await closeSignupPost(
-        interaction.client,
-        event,
-        formatClosedPost(event.name, 'cancelled'),
-      );
+      await updateSignupPost(interaction.client, event, {
+        content: formatClosedPost(event.name, 'cancelled'),
+      });
       await replyTga(interaction, formatCancelled(event.name), true);
     } catch (error) {
       await replyTga(
@@ -423,11 +496,9 @@ export class TgaCommand extends Subcommand {
         guildId,
         organizerId: interaction.user.id,
       });
-      await closeSignupPost(
-        interaction.client,
-        event,
-        formatClosedPost(event.name, 'ended'),
-      );
+      await updateSignupPost(interaction.client, event, {
+        content: formatClosedPost(event.name, 'ended'),
+      });
       await replyTga(interaction, formatEnded(event.name), true);
     } catch (error) {
       await replyTga(
@@ -485,24 +556,4 @@ async function replyStatus(
     embeds: [embed],
     flags: MessageFlags.Ephemeral,
   });
-}
-
-async function closeSignupPost(
-  client: Client,
-  post: { channelId: string; messageId: string | null },
-  content: string,
-): Promise<void> {
-  if (!post.messageId) {
-    return;
-  }
-
-  try {
-    const channel = await client.channels.fetch(post.channelId);
-    if (!channel?.isTextBased() || channel.isDMBased()) {
-      return;
-    }
-    await channel.messages.edit(post.messageId, { content, components: [] });
-  } catch {
-    return;
-  }
 }

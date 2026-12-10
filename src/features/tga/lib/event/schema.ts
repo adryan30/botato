@@ -20,6 +20,7 @@ export const tgaEvents = pgTable(
     channelId: text('channel_id').notNull(),
     messageId: text('message_id'),
     budgetCents: integer('budget_cents'),
+    inviteOnly: boolean('invite_only').notNull().default(false),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull(),
   },
   (table) => [
@@ -36,8 +37,8 @@ export const tgaParticipants = pgTable(
       .notNull()
       .references(() => tgaEvents.id),
     userId: text('user_id').notNull(),
-    steamId64: text('steam_id64').notNull(),
-    wishlistUrl: text('wishlist_url').notNull(),
+    steamId64: text('steam_id64'),
+    wishlistUrl: text('wishlist_url'),
     targetUserId: text('target_user_id'),
     dmDelivered: boolean('dm_delivered').notNull().default(false),
     giftBought: boolean('gift_bought').notNull().default(false),

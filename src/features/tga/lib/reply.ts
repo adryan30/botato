@@ -34,7 +34,7 @@ export function tgaFailureContent(
   log: (error: unknown) => void,
 ): string {
   if (error instanceof TgaError) {
-    return formatTgaError(error.code);
+    return formatTgaError(error.code, error.count);
   }
   log(error);
   return 'Não consegui concluir isso.';
