@@ -1,13 +1,14 @@
 import type {
   TgaDrawResult,
   TgaErrorCode,
+  TgaImportResult,
   TgaRosterChange,
   TgaShow,
   TgaStatus,
 } from './event/tga-service.js';
 import type { GiftIdeaList } from './steam/gift-ideas.js';
 
-export function formatTgaError(code: TgaErrorCode): string {
+export function formatTgaError(code: TgaErrorCode, count?: number): string {
   switch (code) {
     case 'name-required':
       return 'Dá um nome para a troca.';
@@ -21,6 +22,8 @@ export function formatTgaError(code: TgaErrorCode): string {
       return 'Essa troca não está mais aceitando entradas.';
     case 'not-organizer':
       return 'Só quem criou a troca pode fazer isso.';
+    case 'not-invited':
+      return 'Esta troca está fechada para quem entrou pela enquete.';
     case 'not-participant':
       return 'Você não está nesta troca.';
     case 'participant-missing':
@@ -31,6 +34,14 @@ export function formatTgaError(code: TgaErrorCode): string {
       return 'Precisa de pelo menos 3 participantes para sortear.';
     case 'too-few-after-drop':
       return 'Com menos de 2 pessoas não dá para refazer o sorteio.';
+    case 'pending-steam':
+      if (count === 1) {
+        return 'Ainda falta 1 pessoa mandar a wishlist da Steam. Veja quem é em `/tga status`.';
+      }
+      if (count && count > 1) {
+        return `Ainda faltam ${count} pessoas mandarem a wishlist da Steam. Veja quem falta em \`/tga status\`.`;
+      }
+      return 'Ainda falta gente mandar a wishlist da Steam. Veja quem falta em `/tga status`.';
     case 'draw-not-done':
       return 'O sorteio ainda não foi feito.';
     case 'no-drawn-event':
@@ -49,19 +60,37 @@ export function formatTgaError(code: TgaErrorCode): string {
       return 'A Steam não respondeu agora. Tente de novo em instantes.';
     case 'match-missing':
       return 'Não achei o seu sorteio. Avisa quem organizou.';
+    case 'poll-ref-invalid':
+      return 'Não reconheci essa enquete. Mande o link ou o ID da mensagem da enquete.';
+    case 'poll-wrong-guild':
+      return 'Essa enquete precisa estar neste servidor.';
+    case 'poll-not-found':
+      return 'Não encontrei a mensagem dessa enquete.';
+    case 'not-a-poll':
+      return 'Essa mensagem não tem uma enquete do Discord.';
+    case 'poll-answer-not-found':
+      return 'Não encontrei essa opção na enquete.';
+    case 'poll-unreadable':
+      return 'Não consegui ler essa enquete. Veja se o Botato tem acesso ao canal.';
+    case 'poll-no-voters':
+      return 'Ninguém votou nessa opção da enquete.';
   }
 }
 
 export function formatCreatePost(
   eventName: string,
   budgetCents: number | null,
+  inviteOnly = false,
 ): string {
   const budget =
     budgetCents === null ? [] : [`Teto de ${formatReais(budgetCents)}.`];
+  const intro = inviteOnly
+    ? 'Troca Generosa de Ativos — lista fechada pela enquete. Se você está na lista, mande o link do seu perfil Steam ou da sua wishlist.'
+    : 'Troca Generosa de Ativos. Entre com o link do seu perfil Steam ou da sua wishlist.';
   return [
     `✨ **${eventName}**`,
     '',
-    'Troca Generosa de Ativos. Entre com o link do seu perfil Steam ou da sua wishlist.',
+    intro,
     'A wishlist precisa estar pública e ter pelo menos um jogo.',
     ...budget,
     '',
@@ -86,11 +115,92 @@ export function formatJoined(result: {
   eventName: string;
   wishlistUrl: string;
   updated: boolean;
+  linked?: boolean;
 }): string {
   const lead = result.updated
     ? `Steam atualizada em **${result.eventName}**.`
-    : `Você entrou em **${result.eventName}**.`;
+    : result.linked
+      ? `Steam confirmada em **${result.eventName}**.`
+      : `Você entrou em **${result.eventName}**.`;
   return `${lead}\nWishlist: ${result.wishlistUrl}`;
+}
+
+export function formatInviteDm(input: {
+  eventName: string;
+  budgetCents: number | null;
+  guildId: string;
+  channelId: string;
+  messageId: string | null;
+}): string {
+  const budget =
+    input.budgetCents === null
+      ? []
+      : [`Teto de ${formatReais(input.budgetCents)}.`];
+  const action = input.messageId
+    ? `Use \`/tga join\` no servidor ou clique em **Mandar Steam** aqui: https://discord.com/channels/${input.guildId}/${input.channelId}/${input.messageId}`
+    : 'Use `/tga join` no servidor ou o botão na mensagem da troca.';
+  return [
+    `✨ **${input.eventName}**`,
+    '',
+    'Você entrou na lista da Troca Generosa de Ativos pela enquete.',
+    'Para participar do sorteio, mande o link do seu perfil Steam ou da sua wishlist pública (com pelo menos um jogo).',
+    ...budget,
+    '',
+    action,
+    'Se mudou de ideia, use `/tga leave` no servidor.',
+  ].join('\n');
+}
+
+export function formatPollPrompt(eventName: string, question: string): string {
+  return [
+    `Escolha qual opção da enquete vai montar a lista de **${eventName}**:`,
+    `> ${question}`,
+  ].join('\n');
+}
+
+export function formatPollImported(result: TgaImportResult): string {
+  const addedPart =
+    result.added === 0
+      ? 'Ninguém novo entrou'
+      : result.added === 1
+        ? '1 pessoa nova entrou'
+        : `${result.added} pessoas novas entraram`;
+  const alreadyPart =
+    result.alreadyIn > 0 ? ` (${result.alreadyIn} já estavam)` : '';
+  const pendingPart =
+    result.pending === 0
+      ? 'todos já mandaram a Steam'
+      : result.pending === 1
+        ? '1 aguardando Steam'
+        : `${result.pending} aguardando Steam`;
+
+  const lines = [
+    `Lista de **${result.eventName}** atualizada pela enquete (fechada para fora da lista).`,
+    `${addedPart}${alreadyPart} · ${result.total} no total (${pendingPart}).`,
+  ];
+
+  if (result.added > 0) {
+    if (result.dmFailed === 0) {
+      lines.push(
+        result.dmDelivered === 1
+          ? '1 DM de aviso enviada.'
+          : `${result.dmDelivered} DMs de aviso enviadas.`,
+      );
+    } else {
+      const shown = result.dmFailedUserIds
+        .slice(0, 20)
+        .map((userId) => `<@${userId}>`);
+      const extra =
+        result.dmFailedUserIds.length > shown.length
+          ? ` e mais ${result.dmFailedUserIds.length - shown.length}`
+          : '';
+      lines.push(
+        `DMs de aviso: ${result.dmDelivered} enviadas, ${result.dmFailed} não chegaram (${shown.join(', ')}${extra}).`,
+      );
+    }
+  }
+
+  return lines.join('\n');
 }
 
 export function formatLeft(result: TgaRosterChange): string {
@@ -240,6 +350,12 @@ export function formatReais(cents: number): string {
 }
 
 export function formatShow(show: TgaShow): string {
+  if (show.kind === 'pending-steam') {
+    return [
+      `Você está na lista de **${show.eventName}**, mas ainda não mandou sua Steam.`,
+      'Use `/tga join` ou o botão na mensagem da troca para enviar o link do seu perfil ou wishlist.',
+    ].join('\n');
+  }
   if (show.kind === 'waiting') {
     return [
       `Você está em **${show.eventName}**.`,
@@ -285,7 +401,9 @@ export function formatStatus(status: TgaStatus): TgaStatusTable {
     },
     {
       name: 'Wishlist',
-      lines: status.entries.map((entry) => `[wishlist](${entry.wishlistUrl})`),
+      lines: status.entries.map((entry) =>
+        entry.wishlistUrl ? `[wishlist](${entry.wishlistUrl})` : 'pendente',
+      ),
     },
   ];
   if (status.status === 'drawn') {
@@ -299,9 +417,20 @@ export function formatStatus(status: TgaStatus): TgaStatusTable {
     });
   }
 
+  const pending =
+    status.status === 'open'
+      ? status.entries.filter((entry) => !entry.wishlistUrl).length
+      : 0;
+  const description =
+    pending === 0
+      ? null
+      : pending === 1
+        ? `1 de ${status.entries.length} ainda não mandou a Steam.`
+        : `${pending} de ${status.entries.length} ainda não mandaram a Steam.`;
+
   return {
     title,
-    description: null,
+    description,
     columns: alignStatusColumns(columns),
   };
 }

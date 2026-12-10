@@ -53,11 +53,11 @@ One randomly chosen eligible member connected to a target voice channel (humans 
 _Avoid_: roulette, random user, spin, selection
 
 **TGA event**:
-One Troca Generosa de Ativos exchange in a guild, run with `/tga`. At most one event is open for signups. After the draw it stays the current event until the organizer runs `/tga end` or another event is created, so `/tga show` can repeat a match. Ending it stops that repeat.
+One Troca Generosa de Ativos exchange in a guild, run with `/tga`. At most one event is open for signups. An open event can import its participant roster from a Discord poll answer (locking signups to that roster and DMing imported members to submit their Steam wishlist). After the draw it stays the current event until the organizer runs `/tga end` or another event is created, so `/tga show` can repeat a match. Ending it stops that repeat.
 _Avoid_: secret santa, group (the old website's word)
 
 **TGA signup**:
-A guild member in a TGA event, stored by Discord user id, plus the SteamID64 whose wishlist Steam returned as public and non-empty.
+A guild member in a TGA event, stored by Discord user id, plus the SteamID64 whose wishlist Steam returned as public and non-empty (pending until linked when imported from a poll; required before the draw).
 _Avoid_: access code, participant code
 
 **TGA draw**:

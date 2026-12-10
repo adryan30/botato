@@ -1,14 +1,18 @@
 import { describe, expect, it } from 'vitest';
 import { FakeDirectMessage } from '../delivery/fake-direct-message.js';
+import { FakePollSource } from '../poll/fake-poll-source.js';
 import { FakeSteamWishlist } from '../steam/fake-steam-wishlist.js';
 import { FakeTgaStore } from './fake-tga-store.js';
 import { TgaError, TgaService } from './tga-service.js';
 
-const guildId = 'guild-1';
+const guildId = '111111111111111111';
+const channelId = '222222222222222222';
+const pollMessageId = '333333333333333333';
 const organizerId = 'organizer';
 const steamA = '76561198000000001';
 const steamB = '76561198000000002';
 const steamC = '76561198000000003';
+const steamD = '76561198000000004';
 const wishlist = (steamId: string) =>
   `https://store.steampowered.com/wishlist/profiles/${steamId}`;
 
@@ -16,8 +20,9 @@ function setup(random: () => number = () => 0) {
   const store = new FakeTgaStore();
   const steam = new FakeSteamWishlist();
   const dms = new FakeDirectMessage();
-  const service = new TgaService(store, steam, dms, random);
-  return { store, steam, dms, service };
+  const polls = new FakePollSource();
+  const service = new TgaService(store, steam, dms, polls, random);
+  return { store, steam, dms, polls, service };
 }
 
 function allow(steam: FakeSteamWishlist, steamId: string) {
@@ -416,6 +421,264 @@ describe('TgaService', () => {
       code: 'too-few-after-drop',
     });
   });
+
+  it('imports poll voters as pending Steam, locks the roster, nudges via DM, and blocks draw until linked', async () => {
+    const { service, steam, dms, polls } = setup();
+    const event = await create(service);
+    await service.attachSignupMessage(event.id, '444444444444444444');
+    polls.setPoll(
+      guildId,
+      {
+        channelId,
+        messageId: pollMessageId,
+        question: 'Você participaria da TGA?',
+        answers: [
+          { id: 1, text: 'Sim', voteCount: 3 },
+          { id: 2, text: 'Não', voteCount: 0 },
+        ],
+      },
+      { 1: ['a', 'b', 'c'], 2: [] },
+    );
+    dms.fail.add('b');
+
+    const prepared = await service.preparePollImport({
+      guildId,
+      organizerId,
+      channelId,
+      pollInput: `https://discord.com/channels/${guildId}/${channelId}/${pollMessageId}`,
+    });
+    expect(prepared.poll.answers).toHaveLength(2);
+
+    const imported = await service.importPollAnswer({
+      guildId,
+      organizerId,
+      eventId: event.id,
+      ref: { channelId, messageId: pollMessageId },
+      answerId: 1,
+    });
+    expect(imported).toMatchObject({
+      added: 3,
+      alreadyIn: 0,
+      total: 3,
+      pending: 3,
+      dmDelivered: 2,
+      dmFailed: 1,
+      dmFailedUserIds: ['b'],
+    });
+    expect(dms.sent.map((entry) => entry.userId)).toEqual(['a', 'c']);
+    expect(dms.sent[0]?.content).toContain(
+      `https://discord.com/channels/${guildId}/${channelId}/444444444444444444`,
+    );
+
+    await expect(join(service, 'outsider', steamD)).rejects.toMatchObject({
+      code: 'not-invited',
+    });
+    expect(steam.visibilityCalls).toBe(0);
+
+    await expect(service.show({ guildId, userId: 'a' })).resolves.toEqual({
+      kind: 'pending-steam',
+      eventName: 'Natal',
+    });
+
+    await expect(service.draw({ guildId, organizerId })).rejects.toMatchObject({
+      code: 'pending-steam',
+      count: 3,
+    });
+
+    allow(steam, steamA);
+    allow(steam, steamB);
+    allow(steam, steamC);
+    await expect(join(service, 'a', steamA)).resolves.toMatchObject({
+      steamId64: steamA,
+      linked: true,
+      updated: false,
+    });
+    await expect(join(service, 'b', steamB)).resolves.toMatchObject({
+      steamId64: steamB,
+      linked: true,
+      updated: false,
+    });
+    await expect(service.draw({ guildId, organizerId })).rejects.toMatchObject({
+      code: 'pending-steam',
+      count: 1,
+    });
+
+    const status = await service.status({ guildId, organizerId });
+    expect(status.entries.find((entry) => entry.userId === 'c')).toMatchObject({
+      steamId64: null,
+      wishlistUrl: null,
+    });
+
+    await join(service, 'c', steamC);
+    const drawn = await service.draw({ guildId, organizerId });
+    expect(drawn).toMatchObject({ delivered: 2, failed: 1 });
+  });
+
+  it('keeps poll re-imports idempotent without wiping Steam or double-DMing', async () => {
+    const { service, steam, dms, polls } = setup();
+    const event = await create(service);
+    allow(steam, steamA);
+    await join(service, 'a', steamA);
+
+    polls.setPoll(
+      guildId,
+      {
+        channelId,
+        messageId: pollMessageId,
+        question: 'Participa?',
+        answers: [{ id: 1, text: 'Sim', voteCount: 2 }],
+      },
+      { 1: ['a', 'b'] },
+    );
+
+    const first = await service.importPollAnswer({
+      guildId,
+      organizerId,
+      eventId: event.id,
+      ref: { channelId, messageId: pollMessageId },
+      answerId: 1,
+    });
+    expect(first).toMatchObject({
+      added: 1,
+      alreadyIn: 1,
+      total: 2,
+      pending: 1,
+      dmDelivered: 1,
+      dmFailed: 0,
+    });
+    expect(dms.sent.map((entry) => entry.userId)).toEqual(['b']);
+    await expect(service.show({ guildId, userId: 'a' })).resolves.toMatchObject({
+      kind: 'waiting',
+      steamId64: steamA,
+    });
+
+    polls.setPoll(
+      guildId,
+      {
+        channelId,
+        messageId: pollMessageId,
+        question: 'Participa?',
+        answers: [{ id: 1, text: 'Sim', voteCount: 3 }],
+      },
+      { 1: ['a', 'b', 'c'] },
+    );
+
+    const second = await service.importPollAnswer({
+      guildId,
+      organizerId,
+      eventId: event.id,
+      ref: { channelId, messageId: pollMessageId },
+      answerId: 1,
+    });
+    expect(second).toMatchObject({
+      added: 1,
+      alreadyIn: 2,
+      total: 3,
+      pending: 2,
+      dmDelivered: 1,
+    });
+    expect(dms.sent.map((entry) => entry.userId)).toEqual(['b', 'c']);
+  });
+
+  it('allows pending poll participants to leave or be removed before the draw', async () => {
+    const { service, steam, polls } = setup();
+    const event = await create(service);
+    polls.setPoll(
+      guildId,
+      {
+        channelId,
+        messageId: pollMessageId,
+        question: 'Participa?',
+        answers: [{ id: 1, text: 'Sim', voteCount: 4 }],
+      },
+      { 1: ['a', 'b', 'c', 'd'] },
+    );
+    await service.importPollAnswer({
+      guildId,
+      organizerId,
+      eventId: event.id,
+      ref: { channelId, messageId: pollMessageId },
+      answerId: 1,
+    });
+    allow(steam, steamA);
+    allow(steam, steamB);
+    allow(steam, steamC);
+    await join(service, 'a', steamA);
+    await join(service, 'b', steamB);
+    await join(service, 'c', steamC);
+
+    await expect(
+      service.remove({ guildId, organizerId, userId: 'd' }),
+    ).resolves.toMatchObject({ repaired: false });
+
+    await expect(service.draw({ guildId, organizerId })).resolves.toMatchObject({
+      delivered: 3,
+      failed: 0,
+    });
+  });
+
+  it('validates organizer, guild, poll format, and empty answers on poll import', async () => {
+    const { service, polls } = setup();
+    const event = await create(service);
+    polls.setPoll(
+      guildId,
+      {
+        channelId,
+        messageId: pollMessageId,
+        question: 'Participa?',
+        answers: [{ id: 2, text: 'Não', voteCount: 0 }],
+      },
+      { 2: [] },
+    );
+
+    await expect(
+      service.preparePollImport({
+        guildId,
+        organizerId: 'someone-else',
+        channelId,
+        pollInput: pollMessageId,
+      }),
+    ).rejects.toMatchObject({ code: 'not-organizer' });
+
+    await expect(
+      service.preparePollImport({
+        guildId,
+        organizerId,
+        channelId,
+        pollInput: 'not-a-link',
+      }),
+    ).rejects.toMatchObject({ code: 'poll-ref-invalid' });
+
+    await expect(
+      service.preparePollImport({
+        guildId,
+        organizerId,
+        channelId,
+        pollInput:
+          'https://discord.com/channels/999999999999999999/222222222222222222/333333333333333333',
+      }),
+    ).rejects.toMatchObject({ code: 'poll-wrong-guild' });
+
+    await expect(
+      service.importPollAnswer({
+        guildId,
+        organizerId,
+        eventId: event.id,
+        ref: { channelId, messageId: pollMessageId },
+        answerId: 2,
+      }),
+    ).rejects.toMatchObject({ code: 'poll-no-voters' });
+
+    await expect(
+      service.importPollAnswer({
+        guildId,
+        organizerId,
+        eventId: 'other-event',
+        ref: { channelId, messageId: pollMessageId },
+        answerId: 2,
+      }),
+    ).rejects.toMatchObject({ code: 'signup-closed' });
+  });
 });
 
 function create(service: TgaService, name = 'Natal') {
@@ -423,7 +686,7 @@ function create(service: TgaService, name = 'Natal') {
     guildId,
     organizerId,
     name,
-    channelId: 'channel-1',
+    channelId,
   });
 }
 

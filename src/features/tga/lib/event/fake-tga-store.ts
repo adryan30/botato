@@ -7,6 +7,7 @@ import {
   type TgaRepair,
   type TgaSignupWrite,
   type TgaStore,
+  type TgaUpsertOutcome,
 } from './tga-store.js';
 
 export class FakeTgaStore implements TgaStore {
@@ -62,18 +63,51 @@ export class FakeTgaStore implements TgaStore {
     }
   }
 
-  async upsertParticipant(
-    signup: TgaSignupWrite,
-  ): Promise<'inserted' | 'updated'> {
+  async importParticipants(
+    eventId: string,
+    userIds: readonly string[],
+  ): Promise<string[] | null> {
+    const event = this.events.find(
+      (candidate) => candidate.id === eventId && candidate.status === 'open',
+    );
+    if (!event) {
+      return null;
+    }
+
+    event.inviteOnly = true;
+    const added: string[] = [];
+    for (const userId of new Set(userIds)) {
+      const existing = this.#find(eventId, userId);
+      if (existing) {
+        continue;
+      }
+      this.participants.push({
+        eventId,
+        userId,
+        steamId64: null,
+        wishlistUrl: null,
+        targetUserId: null,
+        dmDelivered: false,
+        giftBought: false,
+        giftIdeas: null,
+        joinedAt: new Date((this.#joinedAt += 1)),
+      });
+      added.push(userId);
+    }
+    return added;
+  }
+
+  async upsertParticipant(signup: TgaSignupWrite): Promise<TgaUpsertOutcome> {
     const existing = this.participants.find(
       (participant) =>
         participant.eventId === signup.eventId &&
         participant.userId === signup.userId,
     );
     if (existing) {
+      const hadSteam = existing.steamId64 !== null;
       existing.steamId64 = signup.steamId64;
       existing.wishlistUrl = signup.wishlistUrl;
-      return 'updated';
+      return hadSteam ? 'updated' : 'linked';
     }
 
     this.participants.push({
@@ -139,7 +173,12 @@ export class FakeTgaStore implements TgaStore {
     );
     if (
       signups.length !== pairs.length ||
-      signups.some((signup) => !targets.has(signup.userId))
+      signups.some(
+        (signup) =>
+          !targets.has(signup.userId) ||
+          !signup.steamId64 ||
+          !signup.wishlistUrl,
+      )
     ) {
       return false;
     }

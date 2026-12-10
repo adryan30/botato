@@ -1,6 +1,14 @@
 import { randomUUID } from 'node:crypto';
 import type { DirectMessagePort } from '../delivery/direct-message-port.js';
-import { formatDrawDm, formatPingDm } from '../copy.js';
+import { formatDrawDm, formatInviteDm, formatPingDm } from '../copy.js';
+import {
+  parseMessageRef,
+  type PollMessageRef,
+} from '../poll/parse-message-ref.js';
+import type {
+  PollSourcePort,
+  TgaPollSummary,
+} from '../poll/poll-source-port.js';
 import { repairCycle } from './repair-cycle.js';
 import {
   parseGiftIdeas,
@@ -18,6 +26,7 @@ import { assignCycle } from './assign-cycle.js';
 import {
   TgaConflictError,
   type TgaEventRecord,
+  type TgaParticipantRecord,
   type TgaStore,
 } from './tga-store.js';
 
@@ -28,11 +37,13 @@ export type TgaErrorCode =
   | 'no-current-event'
   | 'signup-closed'
   | 'not-organizer'
+  | 'not-invited'
   | 'not-participant'
   | 'participant-missing'
   | 'roster-locked'
   | 'too-few-participants'
   | 'too-few-after-drop'
+  | 'pending-steam'
   | 'draw-not-done'
   | 'no-drawn-event'
   | 'budget-invalid'
@@ -41,15 +52,24 @@ export type TgaErrorCode =
   | 'steam-taken'
   | 'wishlist-not-public'
   | 'wishlist-unreachable'
-  | 'match-missing';
+  | 'match-missing'
+  | 'poll-ref-invalid'
+  | 'poll-wrong-guild'
+  | 'poll-not-found'
+  | 'not-a-poll'
+  | 'poll-answer-not-found'
+  | 'poll-unreadable'
+  | 'poll-no-voters';
 
 export class TgaError extends Error {
   readonly code: TgaErrorCode;
+  readonly count?: number;
 
-  constructor(code: TgaErrorCode) {
+  constructor(code: TgaErrorCode, count?: number) {
     super(code);
     this.name = 'TgaError';
     this.code = code;
+    this.count = count;
   }
 }
 
@@ -65,6 +85,7 @@ export type TgaJoinResult = {
   steamId64: string;
   wishlistUrl: string;
   updated: boolean;
+  linked: boolean;
 };
 
 export type TgaRosterChange = {
@@ -79,6 +100,10 @@ export type TgaBoughtResult = {
 };
 
 export type TgaShow =
+  | {
+      kind: 'pending-steam';
+      eventName: string;
+    }
   | {
       kind: 'waiting';
       eventName: string;
@@ -96,8 +121,8 @@ export type TgaShow =
 
 export type TgaStatusEntry = {
   userId: string;
-  steamId64: string;
-  wishlistUrl: string;
+  steamId64: string | null;
+  wishlistUrl: string | null;
   dmDelivered: boolean;
   giftBought: boolean;
 };
@@ -106,6 +131,21 @@ export type TgaStatus = {
   eventName: string;
   status: 'open' | 'drawn';
   entries: TgaStatusEntry[];
+};
+
+export type TgaImportResult = {
+  eventId: string;
+  eventName: string;
+  channelId: string;
+  messageId: string | null;
+  budgetCents: number | null;
+  added: number;
+  alreadyIn: number;
+  total: number;
+  pending: number;
+  dmDelivered: number;
+  dmFailed: number;
+  dmFailedUserIds: string[];
 };
 
 export type TgaDrawResult = {
@@ -123,17 +163,20 @@ export class TgaService {
   readonly #store: TgaStore;
   readonly #steam: SteamWishlistPort;
   readonly #dms: DirectMessagePort;
+  readonly #polls: PollSourcePort;
   readonly #random: () => number;
 
   constructor(
     store: TgaStore,
     steam: SteamWishlistPort,
     dms: DirectMessagePort,
+    polls: PollSourcePort,
     random: () => number = Math.random,
   ) {
     this.#store = store;
     this.#steam = steam;
     this.#dms = dms;
+    this.#polls = polls;
     this.#random = random;
   }
 
@@ -172,6 +215,7 @@ export class TgaService {
       channelId: input.channelId,
       messageId: null,
       budgetCents,
+      inviteOnly: false,
       createdAt: new Date(),
     };
 
@@ -191,6 +235,125 @@ export class TgaService {
     await this.#store.setMessageId(eventId, messageId);
   }
 
+  async inspectPoll(input: {
+    guildId: string;
+    channelId: string;
+    pollInput: string;
+  }): Promise<TgaPollSummary> {
+    const parsed = parseMessageRef(input.pollInput, {
+      guildId: input.guildId,
+      channelId: input.channelId,
+    });
+    if (!parsed.ok) {
+      throw new TgaError(
+        parsed.reason === 'wrong-guild'
+          ? 'poll-wrong-guild'
+          : 'poll-ref-invalid',
+      );
+    }
+
+    const result = await this.#polls.readPoll(input.guildId, parsed.ref);
+    if (!result.ok) {
+      throw new TgaError(pollReadError(result.reason));
+    }
+    if (result.poll.answers.length === 0) {
+      throw new TgaError('not-a-poll');
+    }
+    return result.poll;
+  }
+
+  async preparePollImport(input: {
+    guildId: string;
+    organizerId: string;
+    channelId: string;
+    pollInput: string;
+  }): Promise<{ event: TgaEventSummary; poll: TgaPollSummary }> {
+    const open = await this.#requireOpen(input.guildId);
+    this.#requireOrganizer(open, input.organizerId);
+    const poll = await this.inspectPoll({
+      guildId: input.guildId,
+      channelId: input.channelId,
+      pollInput: input.pollInput,
+    });
+    return { event: summarize(open), poll };
+  }
+
+  async importPollAnswer(input: {
+    guildId: string;
+    organizerId: string;
+    ref: PollMessageRef;
+    answerId: number;
+    eventId?: string;
+  }): Promise<TgaImportResult> {
+    const open = await this.#requireOpen(input.guildId);
+    if (input.eventId && input.eventId !== open.id) {
+      throw new TgaError('signup-closed');
+    }
+    this.#requireOrganizer(open, input.organizerId);
+
+    const voters = await this.#polls.readAnswerVoters(
+      input.guildId,
+      input.ref,
+      input.answerId,
+    );
+    if (!voters.ok) {
+      throw new TgaError(pollReadError(voters.reason));
+    }
+
+    const uniqueUserIds = [
+      ...new Set(voters.userIds.filter((userId) => userId.length > 0)),
+    ];
+    if (uniqueUserIds.length === 0) {
+      throw new TgaError('poll-no-voters');
+    }
+
+    const addedUserIds = await this.#store.importParticipants(
+      open.id,
+      uniqueUserIds,
+    );
+    if (addedUserIds === null) {
+      throw new TgaError('no-open-event');
+    }
+
+    let dmDelivered = 0;
+    const dmFailedUserIds: string[] = [];
+    for (const userId of addedUserIds) {
+      const sent = await this.#dms.send(
+        userId,
+        formatInviteDm({
+          eventName: open.name,
+          budgetCents: open.budgetCents,
+          guildId: open.guildId,
+          channelId: open.channelId,
+          messageId: open.messageId,
+        }),
+      );
+      if (sent) {
+        dmDelivered += 1;
+      } else {
+        dmFailedUserIds.push(userId);
+      }
+    }
+
+    const all = await this.#store.listParticipants(open.id);
+    const pending = all.filter((participant) => !hasLinkedSteam(participant)).length;
+
+    return {
+      eventId: open.id,
+      eventName: open.name,
+      channelId: open.channelId,
+      messageId: open.messageId,
+      budgetCents: open.budgetCents,
+      added: addedUserIds.length,
+      alreadyIn: uniqueUserIds.length - addedUserIds.length,
+      total: all.length,
+      pending,
+      dmDelivered,
+      dmFailed: dmFailedUserIds.length,
+      dmFailedUserIds,
+    };
+  }
+
   async join(input: {
     guildId: string;
     userId: string;
@@ -200,6 +363,13 @@ export class TgaService {
     const open = await this.#requireOpen(input.guildId);
     if (input.eventId && input.eventId !== open.id) {
       throw new TgaError('signup-closed');
+    }
+
+    if (open.inviteOnly) {
+      const invited = await this.#store.getParticipant(open.id, input.userId);
+      if (!invited) {
+        throw new TgaError('not-invited');
+      }
     }
 
     const steamId64 = await this.#resolvePublicSteam(input.steamInput);
@@ -225,6 +395,7 @@ export class TgaService {
       steamId64,
       wishlistUrl,
       updated: outcome === 'updated',
+      linked: outcome === 'linked',
     };
   }
 
@@ -311,8 +482,13 @@ export class TgaService {
     if (signups.length < MINIMUM_SIGNUPS) {
       throw new TgaError('too-few-participants');
     }
+    const linked = signups.filter(hasLinkedSteam);
+    const pendingCount = signups.length - linked.length;
+    if (pendingCount > 0) {
+      throw new TgaError('pending-steam', pendingCount);
+    }
 
-    const pairs = assignCycle(signups, this.#random).map((pair) => ({
+    const pairs = assignCycle(linked, this.#random).map((pair) => ({
       userId: pair.giver.userId,
       targetUserId: pair.receiver.userId,
       wishlistUrl: pair.receiver.wishlistUrl,
@@ -331,7 +507,7 @@ export class TgaService {
 
     const ideasByUser = new Map<string, GiftIdeaList>();
     await Promise.all(
-      signups.map(async (signup) => {
+      linked.map(async (signup) => {
         const ideas = await this.#snapshotIdeas(
           signup.steamId64,
           open.budgetCents,
@@ -383,6 +559,12 @@ export class TgaService {
     }
 
     if (event.status === 'open') {
+      if (!hasLinkedSteam(signup)) {
+        return {
+          kind: 'pending-steam',
+          eventName: event.name,
+        };
+      }
       return {
         kind: 'waiting',
         eventName: event.name,
@@ -399,7 +581,7 @@ export class TgaService {
       event.id,
       signup.targetUserId,
     );
-    if (!target) {
+    if (!target || !hasLinkedSteam(target)) {
       throw new TgaError('match-missing');
     }
 
@@ -453,7 +635,7 @@ export class TgaService {
       const target = signups.find(
         (signup) => signup.userId === giver.targetUserId,
       );
-      if (!target) {
+      if (!target || !hasLinkedSteam(target)) {
         failed.push(giver.userId);
         continue;
       }
@@ -526,7 +708,7 @@ export class TgaService {
       event.id,
       repair.newTargetUserId,
     );
-    if (!target) {
+    if (!target || !hasLinkedSteam(target)) {
       throw new TgaError('match-missing');
     }
     const ideas = await this.#snapshotIdeas(target.steamId64, event.budgetCents);
@@ -648,4 +830,30 @@ function summarize(event: TgaEventRecord): TgaEventSummary {
     channelId: event.channelId,
     messageId: event.messageId,
   };
+}
+
+type LinkedParticipant = TgaParticipantRecord & {
+  steamId64: string;
+  wishlistUrl: string;
+};
+
+function hasLinkedSteam(
+  participant: TgaParticipantRecord,
+): participant is LinkedParticipant {
+  return participant.steamId64 !== null && participant.wishlistUrl !== null;
+}
+
+function pollReadError(
+  reason: 'not-found' | 'not-a-poll' | 'answer-not-found' | 'unreadable',
+): TgaErrorCode {
+  switch (reason) {
+    case 'not-found':
+      return 'poll-not-found';
+    case 'not-a-poll':
+      return 'not-a-poll';
+    case 'answer-not-found':
+      return 'poll-answer-not-found';
+    case 'unreadable':
+      return 'poll-unreadable';
+  }
 }

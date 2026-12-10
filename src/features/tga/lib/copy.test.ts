@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'vitest';
-import { formatStatus } from './copy.js';
+import {
+  formatInviteDm,
+  formatJoined,
+  formatPollImported,
+  formatShow,
+  formatStatus,
+  formatTgaError,
+} from './copy.js';
 
 const entry = {
   userId: '111',
@@ -53,5 +60,80 @@ describe('formatStatus', () => {
       description: 'Ninguém entrou ainda.',
       columns: [],
     });
+  });
+
+  it('marks pending Steam participants and summarizes how many are missing', () => {
+    const table = formatStatus({
+      eventName: 'Natal',
+      status: 'open',
+      entries: [
+        entry,
+        {
+          userId: '222',
+          steamId64: null,
+          wishlistUrl: null,
+          dmDelivered: false,
+          giftBought: false,
+        },
+      ],
+    });
+
+    expect(table.description).toBe('1 de 2 ainda não mandou a Steam.');
+    expect(table.columns[0]?.value).toBe('<@111>\n<@222>');
+    expect(table.columns[1]?.value).toBe(`[wishlist](${entry.wishlistUrl})\npendente`);
+  });
+});
+
+describe('poll import copy', () => {
+  it('formats pending-steam error with singular and plural counts', () => {
+    expect(formatTgaError('pending-steam', 1)).toContain('1 pessoa');
+    expect(formatTgaError('pending-steam', 4)).toContain('4 pessoas');
+    expect(formatTgaError('not-invited')).toContain('enquete');
+  });
+
+  it('formats invite DM with message jump link and budget', () => {
+    const dm = formatInviteDm({
+      eventName: 'Natal',
+      budgetCents: 5000,
+      guildId: '1',
+      channelId: '2',
+      messageId: '3',
+    });
+    expect(dm).toContain('Teto de R$ 50.');
+    expect(dm).toContain('https://discord.com/channels/1/2/3');
+  });
+
+  it('formats poll import summary with failed DM mentions', () => {
+    const text = formatPollImported({
+      eventId: 'e1',
+      eventName: 'Natal',
+      channelId: '2',
+      messageId: '3',
+      budgetCents: null,
+      added: 3,
+      alreadyIn: 1,
+      total: 4,
+      pending: 3,
+      dmDelivered: 2,
+      dmFailed: 1,
+      dmFailedUserIds: ['999'],
+    });
+    expect(text).toContain('3 pessoas novas entraram (1 já estavam)');
+    expect(text).toContain('4 no total (3 aguardando Steam)');
+    expect(text).toContain('<@999>');
+  });
+
+  it('formats pending show and linked join confirmation', () => {
+    expect(
+      formatShow({ kind: 'pending-steam', eventName: 'Natal' }),
+    ).toContain('ainda não mandou sua Steam');
+    expect(
+      formatJoined({
+        eventName: 'Natal',
+        wishlistUrl: entry.wishlistUrl,
+        updated: false,
+        linked: true,
+      }),
+    ).toContain('Steam confirmada em **Natal**.');
   });
 });
