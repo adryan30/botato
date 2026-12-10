@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.11.0](https://github.com/adryan30/botato/compare/v1.10.0...v1.11.0) (2026-12-10)
+
+
+### Features
+
+* **tga:** import participants from Discord polls ([#116](https://github.com/adryan30/botato/issues/116)) ([b269320](https://github.com/adryan30/botato/commit/b26932052b48db1f8a86a71e0dbc2d40cc93821c))
+
 ## [1.10.0](https://github.com/adryan30/botato/compare/v1.9.0...v1.10.0) (2026-11-12)
 
 
