@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.12.0](https://github.com/adryan30/botato/compare/v1.11.0...v1.12.0) (2026-12-13)
+
+
+### Features
+
+* **tga:** poll voter exclusion and ephemeral participant role ([#118](https://github.com/adryan30/botato/issues/118)) ([29584c9](https://github.com/adryan30/botato/commit/29584c9cda2ea0db1dfd9ff67ec4db42c1161f8e))
+
 ## [1.11.0](https://github.com/adryan30/botato/compare/v1.10.0...v1.11.0) (2026-12-10)
 
 
