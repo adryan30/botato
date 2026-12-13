@@ -19,6 +19,7 @@ export const tgaEvents = pgTable(
     status: text('status').notNull(),
     channelId: text('channel_id').notNull(),
     messageId: text('message_id'),
+    roleId: text('role_id'),
     budgetCents: integer('budget_cents'),
     inviteOnly: boolean('invite_only').notNull().default(false),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull(),

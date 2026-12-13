@@ -3,14 +3,14 @@ import {
   InteractionHandlerTypes,
 } from '@sapphire/framework';
 import type { StringSelectMenuInteraction } from 'discord.js';
-import { formatCreatePost, formatPollImported } from '../lib/copy.js';
+import { formatPollImportPreview } from '../lib/copy.js';
 import { TgaError } from '../lib/event/tga-service.js';
 import { replyTga, tgaFailureContent } from '../lib/reply.js';
 import {
   parsePollSelectCustomId,
   type PollSelectTarget,
 } from '../lib/signup-ids.js';
-import { joinButtonRow, updateSignupPost } from '../lib/signup-post.js';
+import { pollImportPreviewRows } from '../lib/signup-post.js';
 
 export class TgaPollImportSelectHandler extends InteractionHandler {
   public constructor(
@@ -52,7 +52,7 @@ export class TgaPollImportSelectHandler extends InteractionHandler {
 
     await interaction.deferUpdate();
     try {
-      const result = await this.container.tga.importPollAnswer({
+      const draft = await this.container.tga.startPollImportReview({
         guildId,
         organizerId: interaction.user.id,
         eventId: target.eventId,
@@ -63,14 +63,9 @@ export class TgaPollImportSelectHandler extends InteractionHandler {
         answerId,
       });
 
-      await updateSignupPost(interaction.client, result, {
-        content: formatCreatePost(result.eventName, result.budgetCents, true),
-        components: [joinButtonRow(result.eventId, true)],
-      });
-
       await interaction.editReply({
-        content: formatPollImported(result),
-        components: [],
+        content: formatPollImportPreview(draft),
+        components: pollImportPreviewRows(draft),
       });
     } catch (error) {
       const content = tgaFailureContent(error, (cause) => {

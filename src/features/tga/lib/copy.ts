@@ -6,6 +6,7 @@ import type {
   TgaShow,
   TgaStatus,
 } from './event/tga-service.js';
+import type { PollImportDraft } from './poll/poll-import-draft-store.js';
 import type { GiftIdeaList } from './steam/gift-ideas.js';
 
 export function formatTgaError(code: TgaErrorCode, count?: number): string {
@@ -74,6 +75,10 @@ export function formatTgaError(code: TgaErrorCode, count?: number): string {
       return 'Não consegui ler essa enquete. Veja se o Botato tem acesso ao canal.';
     case 'poll-no-voters':
       return 'Ninguém votou nessa opção da enquete.';
+    case 'poll-draft-expired':
+      return 'Essa seleção expirou. Rode `/tga import` de novo.';
+    case 'poll-all-excluded':
+      return 'Você excluiu todo mundo. Deixe pelo menos uma pessoa para importar.';
   }
 }
 
@@ -81,9 +86,11 @@ export function formatCreatePost(
   eventName: string,
   budgetCents: number | null,
   inviteOnly = false,
+  roleId: string | null = null,
 ): string {
   const budget =
     budgetCents === null ? [] : [`Teto de ${formatReais(budgetCents)}.`];
+  const role = roleId === null ? [] : [`Cargo: <@&${roleId}>`];
   const intro = inviteOnly
     ? 'Troca Generosa de Ativos — lista fechada pela enquete. Se você está na lista, mande o link do seu perfil Steam ou da sua wishlist.'
     : 'Troca Generosa de Ativos. Entre com o link do seu perfil Steam ou da sua wishlist.';
@@ -93,6 +100,7 @@ export function formatCreatePost(
     intro,
     'A wishlist precisa estar pública e ter pelo menos um jogo.',
     ...budget,
+    ...role,
     '',
     'No sorteio, o Botato manda no privado quem você tirou, o link da wishlist e alguns preços.',
   ].join('\n');
@@ -158,6 +166,33 @@ export function formatPollPrompt(eventName: string, question: string): string {
   ].join('\n');
 }
 
+export function formatPollImportPreview(draft: PollImportDraft): string {
+  const included = draft.voters.filter(
+    (voter) => !draft.excludedUserIds.has(voter.userId),
+  );
+  const excluded = draft.voters.filter((voter) =>
+    draft.excludedUserIds.has(voter.userId),
+  );
+
+  const lines = [
+    `**${draft.eventName}** — enquete: **${draft.answerText}**`,
+    '',
+    included.length > 0
+      ? `Incluir (${included.length}): ${formatMentionList(included.map((voter) => voter.userId))}`
+      : 'Incluir (0): ninguém',
+  ];
+  if (excluded.length > 0) {
+    lines.push(
+      `Excluídos (${excluded.length}): ${formatMentionList(excluded.map((voter) => voter.userId))}`,
+    );
+  }
+  lines.push(
+    '',
+    'Selecione abaixo quem você quer excluir (opcional) e clique em **Importar**.',
+  );
+  return lines.join('\n');
+}
+
 export function formatPollImported(result: TgaImportResult): string {
   const addedPart =
     result.added === 0
@@ -165,8 +200,22 @@ export function formatPollImported(result: TgaImportResult): string {
       : result.added === 1
         ? '1 pessoa nova entrou'
         : `${result.added} pessoas novas entraram`;
-  const alreadyPart =
-    result.alreadyIn > 0 ? ` (${result.alreadyIn} já estavam)` : '';
+  const notes: string[] = [];
+  if (result.alreadyIn > 0) {
+    notes.push(
+      result.alreadyIn === 1
+        ? '1 já estava'
+        : `${result.alreadyIn} já estavam`,
+    );
+  }
+  if (result.excluded > 0) {
+    notes.push(
+      result.excluded === 1
+        ? '1 excluída'
+        : `${result.excluded} excluídas`,
+    );
+  }
+  const notesPart = notes.length > 0 ? ` (${notes.join(', ')})` : '';
   const pendingPart =
     result.pending === 0
       ? 'todos já mandaram a Steam'
@@ -176,7 +225,7 @@ export function formatPollImported(result: TgaImportResult): string {
 
   const lines = [
     `Lista de **${result.eventName}** atualizada pela enquete (fechada para fora da lista).`,
-    `${addedPart}${alreadyPart} · ${result.total} no total (${pendingPart}).`,
+    `${addedPart}${notesPart} · ${result.total} no total (${pendingPart}).`,
   ];
 
   if (result.added > 0) {
@@ -187,20 +236,34 @@ export function formatPollImported(result: TgaImportResult): string {
           : `${result.dmDelivered} DMs de aviso enviadas.`,
       );
     } else {
-      const shown = result.dmFailedUserIds
-        .slice(0, 20)
-        .map((userId) => `<@${userId}>`);
-      const extra =
-        result.dmFailedUserIds.length > shown.length
-          ? ` e mais ${result.dmFailedUserIds.length - shown.length}`
-          : '';
       lines.push(
-        `DMs de aviso: ${result.dmDelivered} enviadas, ${result.dmFailed} não chegaram (${shown.join(', ')}${extra}).`,
+        `DMs de aviso: ${result.dmDelivered} enviadas, ${result.dmFailed} não chegaram (${formatMentionList(result.dmFailedUserIds, 20)}).`,
       );
     }
   }
 
+  if (result.roleId) {
+    lines.push(
+      result.roleFailed > 0
+        ? `Cargo: <@&${result.roleId}> (${result.roleFailed} sem cargo).`
+        : `Cargo: <@&${result.roleId}>`,
+    );
+  } else {
+    lines.push(
+      'Cargo temporário não criado (verifique se o Botato tem permissão de Gerenciar Cargos).',
+    );
+  }
+
   return lines.join('\n');
+}
+
+function formatMentionList(userIds: readonly string[], limit = 40): string {
+  const shown = userIds.slice(0, limit).map((userId) => `<@${userId}>`);
+  const extra =
+    userIds.length > shown.length
+      ? ` e mais ${userIds.length - shown.length}`
+      : '';
+  return `${shown.join(', ')}${extra}`;
 }
 
 export function formatLeft(result: TgaRosterChange): string {
@@ -390,8 +453,15 @@ export type TgaStatusTable = {
 export function formatStatus(status: TgaStatus): TgaStatusTable {
   const phase = status.status === 'open' ? 'aberta' : 'sorteada';
   const title = `${status.eventName} — ${phase}`;
+  const roleLine = status.roleId ? `Cargo: <@&${status.roleId}>` : null;
   if (status.entries.length === 0) {
-    return { title, description: 'Ninguém entrou ainda.', columns: [] };
+    return {
+      title,
+      description: [roleLine, 'Ninguém entrou ainda.']
+        .filter((line): line is string => line !== null)
+        .join('\n'),
+      columns: [],
+    };
   }
 
   const columns = [
@@ -421,12 +491,17 @@ export function formatStatus(status: TgaStatus): TgaStatusTable {
     status.status === 'open'
       ? status.entries.filter((entry) => !entry.wishlistUrl).length
       : 0;
-  const description =
+  const pendingLine =
     pending === 0
       ? null
       : pending === 1
         ? `1 de ${status.entries.length} ainda não mandou a Steam.`
         : `${pending} de ${status.entries.length} ainda não mandaram a Steam.`;
+  const descriptionParts = [roleLine, pendingLine].filter(
+    (line): line is string => line !== null,
+  );
+  const description =
+    descriptionParts.length > 0 ? descriptionParts.join('\n') : null;
 
   return {
     title,

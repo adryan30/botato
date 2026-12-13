@@ -1,0 +1,1 @@
+ALTER TABLE "tga_events" ADD COLUMN "role_id" text;

@@ -7,12 +7,18 @@ import {
   StringSelectMenuOptionBuilder,
   TextInputBuilder,
   TextInputStyle,
+  UserSelectMenuBuilder,
   type Client,
+  type MessageActionRowComponentBuilder,
 } from 'discord.js';
+import type { PollImportDraft } from './poll/poll-import-draft-store.js';
 import type { TgaPollSummary } from './poll/poll-source-port.js';
 import {
   joinButtonCustomId,
   joinModalCustomId,
+  pollCancelButtonCustomId,
+  pollConfirmButtonCustomId,
+  pollExcludeSelectCustomId,
   pollSelectCustomId,
 } from './signup-ids.js';
 
@@ -54,6 +60,56 @@ export function pollAnswerSelectRow(
   );
 }
 
+export function pollImportPreviewRows(
+  draft: PollImportDraft,
+): ActionRowBuilder<MessageActionRowComponentBuilder>[] {
+  const includedCount = draft.voters.length - draft.excludedUserIds.size;
+  const selectRow =
+    draft.voters.length <= 25
+      ? new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
+          new StringSelectMenuBuilder()
+            .setCustomId(pollExcludeSelectCustomId(draft.id))
+            .setPlaceholder('Excluir pessoas da lista (opcional)')
+            .setMinValues(0)
+            .setMaxValues(draft.voters.length)
+            .addOptions(
+              draft.voters.map((voter) => {
+                const option = new StringSelectMenuOptionBuilder()
+                  .setLabel(truncate(voter.label, 100))
+                  .setValue(voter.userId)
+                  .setDefault(draft.excludedUserIds.has(voter.userId));
+                if (voter.username && voter.username !== voter.label) {
+                  option.setDescription(truncate(`@${voter.username}`, 100));
+                }
+                return option;
+              }),
+            ),
+        )
+      : new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
+          new UserSelectMenuBuilder()
+            .setCustomId(pollExcludeSelectCustomId(draft.id))
+            .setPlaceholder('Excluir pessoas da lista (opcional)')
+            .setMinValues(0)
+            .setMaxValues(25)
+            .setDefaultUsers([...draft.excludedUserIds].slice(0, 25)),
+        );
+
+  const buttonsRow =
+    new ActionRowBuilder<MessageActionRowComponentBuilder>().addComponents(
+      new ButtonBuilder()
+        .setCustomId(pollConfirmButtonCustomId(draft.id))
+        .setLabel(`Importar (${includedCount})`)
+        .setStyle(ButtonStyle.Primary)
+        .setDisabled(includedCount === 0),
+      new ButtonBuilder()
+        .setCustomId(pollCancelButtonCustomId(draft.id))
+        .setLabel('Cancelar')
+        .setStyle(ButtonStyle.Secondary),
+    );
+
+  return [selectRow, buttonsRow];
+}
+
 export async function updateSignupPost(
   client: Client,
   post: { channelId: string; messageId: string | null },
@@ -74,6 +130,7 @@ export async function updateSignupPost(
     await channel.messages.edit(post.messageId, {
       content: options.content,
       components: options.components ?? [],
+      allowedMentions: { parse: [] },
     });
   } catch {
     return;

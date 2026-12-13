@@ -1,6 +1,7 @@
 import type { PollMessageRef } from './parse-message-ref.js';
 import type {
   PollSourcePort,
+  PollVoter,
   ReadPollResult,
   ReadPollVotersResult,
   TgaPollSummary,
@@ -9,17 +10,20 @@ import type {
 type StoredPoll = {
   guildId: string;
   poll: TgaPollSummary;
-  votersByAnswer: Map<number, string[]>;
+  votersByAnswer: Map<number, PollVoter[]>;
 };
 
 export class FakePollSource implements PollSourcePort {
   readonly polls = new Map<string, StoredPoll>();
-  readonly readErrors = new Map<string, 'not-found' | 'not-a-poll' | 'unreadable'>();
+  readonly readErrors = new Map<
+    string,
+    'not-found' | 'not-a-poll' | 'unreadable'
+  >();
 
   setPoll(
     guildId: string,
     poll: TgaPollSummary,
-    votersByAnswer: Record<number, string[]>,
+    votersByAnswer: Record<number, readonly (string | PollVoter)[]>,
   ): void {
     this.polls.set(keyOf(poll), {
       guildId,
@@ -27,7 +31,11 @@ export class FakePollSource implements PollSourcePort {
       votersByAnswer: new Map(
         Object.entries(votersByAnswer).map(([id, voters]) => [
           Number(id),
-          [...voters],
+          voters.map((voter) =>
+            typeof voter === 'string'
+              ? { userId: voter, label: voter }
+              : { ...voter },
+          ),
         ]),
       ),
     });
@@ -69,15 +77,18 @@ export class FakePollSource implements PollSourcePort {
     if (!stored || stored.guildId !== guildId) {
       return { ok: false, reason: 'not-found' };
     }
-    const answerExists = stored.poll.answers.some(
-      (answer) => answer.id === answerId,
+    const answer = stored.poll.answers.find(
+      (candidate) => candidate.id === answerId,
     );
-    if (!answerExists) {
+    if (!answer) {
       return { ok: false, reason: 'answer-not-found' };
     }
     return {
       ok: true,
-      userIds: [...(stored.votersByAnswer.get(answerId) ?? [])],
+      answerText: answer.text,
+      voters: (stored.votersByAnswer.get(answerId) ?? []).map((voter) => ({
+        ...voter,
+      })),
     };
   }
 }

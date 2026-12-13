@@ -8,6 +8,7 @@ export type TgaEventRecord = {
   status: TgaEventStatus;
   channelId: string;
   messageId: string | null;
+  roleId: string | null;
   budgetCents: number | null;
   inviteOnly: boolean;
   createdAt: Date;
@@ -63,6 +64,7 @@ export type TgaStore = {
     to: TgaEventStatus,
   ): Promise<boolean>;
   setMessageId(eventId: string, messageId: string): Promise<void>;
+  setRoleId(eventId: string, roleId: string | null): Promise<void>;
   importParticipants(
     eventId: string,
     userIds: readonly string[],

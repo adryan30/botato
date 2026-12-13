@@ -1,7 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import {
+  parsePollActionButtonCustomId,
+  parsePollExcludeSelectCustomId,
   parsePollSelectCustomId,
+  pollCancelButtonCustomId,
+  pollConfirmButtonCustomId,
+  pollExcludeSelectCustomId,
   pollSelectCustomId,
 } from './signup-ids.js';
 
@@ -21,5 +26,26 @@ describe('pollSelectCustomId', () => {
     expect(parsePollSelectCustomId('tga:join:123')).toBeNull();
     expect(parsePollSelectCustomId('tga:poll:only-one')).toBeNull();
     expect(parsePollSelectCustomId('tga:poll:a::c')).toBeNull();
+  });
+
+  it('roundtrips exclude select and confirm/cancel button customIds', () => {
+    const draftId = randomUUID();
+    const excludeId = pollExcludeSelectCustomId(draftId);
+    const confirmId = pollConfirmButtonCustomId(draftId);
+    const cancelId = pollCancelButtonCustomId(draftId);
+
+    expect(excludeId.length).toBeLessThanOrEqual(100);
+    expect(confirmId.length).toBeLessThanOrEqual(100);
+    expect(cancelId.length).toBeLessThanOrEqual(100);
+    expect(parsePollExcludeSelectCustomId(excludeId)).toBe(draftId);
+    expect(parsePollActionButtonCustomId(confirmId)).toEqual({
+      action: 'confirm',
+      draftId,
+    });
+    expect(parsePollActionButtonCustomId(cancelId)).toEqual({
+      action: 'cancel',
+      draftId,
+    });
+    expect(parsePollActionButtonCustomId('tga:join:123')).toBeNull();
   });
 });
