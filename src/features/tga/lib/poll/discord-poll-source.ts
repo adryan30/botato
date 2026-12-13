@@ -2,6 +2,7 @@ import { DiscordAPIError, RESTJSONErrorCodes, type Client, type Message } from '
 import type { PollMessageRef } from './parse-message-ref.js';
 import type {
   PollSourcePort,
+  PollVoter,
   ReadPollResult,
   ReadPollVotersResult,
 } from './poll-source-port.js';
@@ -56,9 +57,12 @@ export class DiscordPollSource implements PollSourcePort {
       return { ok: false, reason: 'answer-not-found' };
     }
 
+    const answerText = answer.text?.trim() || `Opção ${answer.id}`;
+    const guild = this.#client.guilds.cache.get(guildId);
+
     try {
       const seen = new Set<string>();
-      const userIds: string[] = [];
+      const voters: PollVoter[] = [];
       let after: string | undefined;
 
       for (let page = 0; page < MAX_VOTER_PAGES; page += 1) {
@@ -76,7 +80,14 @@ export class DiscordPollSource implements PollSourcePort {
           lastId = user.id;
           if (!user.bot && !seen.has(user.id)) {
             seen.add(user.id);
-            userIds.push(user.id);
+            const memberName = guild?.members.cache.get(user.id)?.displayName;
+            const label =
+              memberName?.trim() || user.displayName?.trim() || user.username;
+            voters.push({
+              userId: user.id,
+              label,
+              username: user.username,
+            });
           }
         }
 
@@ -86,7 +97,7 @@ export class DiscordPollSource implements PollSourcePort {
         after = lastId;
       }
 
-      return { ok: true, userIds };
+      return { ok: true, answerText, voters };
     } catch (error) {
       return { ok: false, reason: classifyDiscordError(error) };
     }

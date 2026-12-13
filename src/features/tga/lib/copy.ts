@@ -6,6 +6,7 @@ import type {
   TgaShow,
   TgaStatus,
 } from './event/tga-service.js';
+import type { PollImportDraft } from './poll/poll-import-draft-store.js';
 import type { GiftIdeaList } from './steam/gift-ideas.js';
 
 export function formatTgaError(code: TgaErrorCode, count?: number): string {
@@ -74,6 +75,10 @@ export function formatTgaError(code: TgaErrorCode, count?: number): string {
       return 'Não consegui ler essa enquete. Veja se o Botato tem acesso ao canal.';
     case 'poll-no-voters':
       return 'Ninguém votou nessa opção da enquete.';
+    case 'poll-draft-expired':
+      return 'Essa seleção expirou. Rode `/tga import` de novo.';
+    case 'poll-all-excluded':
+      return 'Você excluiu todo mundo. Deixe pelo menos uma pessoa para importar.';
   }
 }
 
@@ -158,6 +163,33 @@ export function formatPollPrompt(eventName: string, question: string): string {
   ].join('\n');
 }
 
+export function formatPollImportPreview(draft: PollImportDraft): string {
+  const included = draft.voters.filter(
+    (voter) => !draft.excludedUserIds.has(voter.userId),
+  );
+  const excluded = draft.voters.filter((voter) =>
+    draft.excludedUserIds.has(voter.userId),
+  );
+
+  const lines = [
+    `**${draft.eventName}** — enquete: **${draft.answerText}**`,
+    '',
+    included.length > 0
+      ? `Incluir (${included.length}): ${formatMentionList(included.map((voter) => voter.userId))}`
+      : 'Incluir (0): ninguém',
+  ];
+  if (excluded.length > 0) {
+    lines.push(
+      `Excluídos (${excluded.length}): ${formatMentionList(excluded.map((voter) => voter.userId))}`,
+    );
+  }
+  lines.push(
+    '',
+    'Selecione abaixo quem você quer excluir (opcional) e clique em **Importar**.',
+  );
+  return lines.join('\n');
+}
+
 export function formatPollImported(result: TgaImportResult): string {
   const addedPart =
     result.added === 0
@@ -165,8 +197,22 @@ export function formatPollImported(result: TgaImportResult): string {
       : result.added === 1
         ? '1 pessoa nova entrou'
         : `${result.added} pessoas novas entraram`;
-  const alreadyPart =
-    result.alreadyIn > 0 ? ` (${result.alreadyIn} já estavam)` : '';
+  const notes: string[] = [];
+  if (result.alreadyIn > 0) {
+    notes.push(
+      result.alreadyIn === 1
+        ? '1 já estava'
+        : `${result.alreadyIn} já estavam`,
+    );
+  }
+  if (result.excluded > 0) {
+    notes.push(
+      result.excluded === 1
+        ? '1 excluída'
+        : `${result.excluded} excluídas`,
+    );
+  }
+  const notesPart = notes.length > 0 ? ` (${notes.join(', ')})` : '';
   const pendingPart =
     result.pending === 0
       ? 'todos já mandaram a Steam'
@@ -176,7 +222,7 @@ export function formatPollImported(result: TgaImportResult): string {
 
   const lines = [
     `Lista de **${result.eventName}** atualizada pela enquete (fechada para fora da lista).`,
-    `${addedPart}${alreadyPart} · ${result.total} no total (${pendingPart}).`,
+    `${addedPart}${notesPart} · ${result.total} no total (${pendingPart}).`,
   ];
 
   if (result.added > 0) {
@@ -187,20 +233,22 @@ export function formatPollImported(result: TgaImportResult): string {
           : `${result.dmDelivered} DMs de aviso enviadas.`,
       );
     } else {
-      const shown = result.dmFailedUserIds
-        .slice(0, 20)
-        .map((userId) => `<@${userId}>`);
-      const extra =
-        result.dmFailedUserIds.length > shown.length
-          ? ` e mais ${result.dmFailedUserIds.length - shown.length}`
-          : '';
       lines.push(
-        `DMs de aviso: ${result.dmDelivered} enviadas, ${result.dmFailed} não chegaram (${shown.join(', ')}${extra}).`,
+        `DMs de aviso: ${result.dmDelivered} enviadas, ${result.dmFailed} não chegaram (${formatMentionList(result.dmFailedUserIds, 20)}).`,
       );
     }
   }
 
   return lines.join('\n');
+}
+
+function formatMentionList(userIds: readonly string[], limit = 40): string {
+  const shown = userIds.slice(0, limit).map((userId) => `<@${userId}>`);
+  const extra =
+    userIds.length > shown.length
+      ? ` e mais ${userIds.length - shown.length}`
+      : '';
+  return `${shown.join(', ')}${extra}`;
 }
 
 export function formatLeft(result: TgaRosterChange): string {

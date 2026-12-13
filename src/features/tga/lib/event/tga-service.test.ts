@@ -679,6 +679,121 @@ describe('TgaService', () => {
       }),
     ).rejects.toMatchObject({ code: 'signup-closed' });
   });
+
+  it('previews poll voters, excludes chosen people before importing or DMing, and locks them out', async () => {
+    const { service, steam, dms, polls, store } = setup();
+    const event = await create(service);
+    polls.setPoll(
+      guildId,
+      {
+        channelId,
+        messageId: pollMessageId,
+        question: 'Participa?',
+        answers: [{ id: 1, text: 'Sim', voteCount: 4 }],
+      },
+      {
+        1: [
+          { userId: 'a', label: 'Alice', username: 'alice' },
+          { userId: 'b', label: 'Bob', username: 'bob' },
+          { userId: 'c', label: 'Carol', username: 'carol' },
+          { userId: 'd', label: 'Dave', username: 'dave' },
+        ],
+      },
+    );
+
+    const draft = await service.startPollImportReview({
+      guildId,
+      organizerId,
+      eventId: event.id,
+      ref: { channelId, messageId: pollMessageId },
+      answerId: 1,
+    });
+    expect(draft.voters.map((voter) => voter.userId)).toEqual(['a', 'b', 'c', 'd']);
+    expect(dms.sent).toEqual([]);
+    expect(await store.listParticipants(event.id)).toEqual([]);
+
+    const allExcluded = service.updatePollImportExclusions({
+      guildId,
+      organizerId,
+      draftId: draft.id,
+      excludedUserIds: ['a', 'b', 'c', 'd'],
+    });
+    expect(allExcluded.excludedUserIds.size).toBe(4);
+    await expect(
+      service.confirmPollImport({ guildId, organizerId, draftId: draft.id }),
+    ).rejects.toMatchObject({ code: 'poll-all-excluded' });
+
+    const updated = service.updatePollImportExclusions({
+      guildId,
+      organizerId,
+      draftId: draft.id,
+      excludedUserIds: ['b', 'd'],
+    });
+    expect([...updated.excludedUserIds]).toEqual(['b', 'd']);
+
+    const result = await service.confirmPollImport({
+      guildId,
+      organizerId,
+      draftId: draft.id,
+    });
+    expect(result).toMatchObject({
+      added: 2,
+      alreadyIn: 0,
+      excluded: 2,
+      total: 2,
+      pending: 2,
+      dmDelivered: 2,
+      dmFailed: 0,
+    });
+    expect(dms.sent.map((entry) => entry.userId)).toEqual(['a', 'c']);
+    expect((await store.listParticipants(event.id)).map((p) => p.userId)).toEqual([
+      'a',
+      'c',
+    ]);
+
+    allow(steam, steamB);
+    await expect(join(service, 'b', steamB)).rejects.toMatchObject({
+      code: 'not-invited',
+    });
+
+    await expect(
+      service.confirmPollImport({ guildId, organizerId, draftId: draft.id }),
+    ).rejects.toMatchObject({ code: 'poll-draft-expired' });
+  });
+
+  it('cancels a poll import review without importing or locking the event', async () => {
+    const { service, steam, dms, polls } = setup();
+    const event = await create(service);
+    polls.setPoll(
+      guildId,
+      {
+        channelId,
+        messageId: pollMessageId,
+        question: 'Participa?',
+        answers: [{ id: 1, text: 'Sim', voteCount: 2 }],
+      },
+      { 1: ['a', 'b'] },
+    );
+
+    const draft = await service.startPollImportReview({
+      guildId,
+      organizerId,
+      eventId: event.id,
+      ref: { channelId, messageId: pollMessageId },
+      answerId: 1,
+    });
+    service.cancelPollImport({ guildId, organizerId, draftId: draft.id });
+
+    await expect(
+      service.confirmPollImport({ guildId, organizerId, draftId: draft.id }),
+    ).rejects.toMatchObject({ code: 'poll-draft-expired' });
+    expect(dms.sent).toEqual([]);
+
+    allow(steam, steamC);
+    await expect(join(service, 'c', steamC)).resolves.toMatchObject({
+      steamId64: steamC,
+    });
+  });
 });
 
 function create(service: TgaService, name = 'Natal') {

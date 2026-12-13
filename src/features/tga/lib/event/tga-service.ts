@@ -5,6 +5,11 @@ import {
   parseMessageRef,
   type PollMessageRef,
 } from '../poll/parse-message-ref.js';
+import {
+  includedVoterIds,
+  PollImportDraftStore,
+  type PollImportDraft,
+} from '../poll/poll-import-draft-store.js';
 import type {
   PollSourcePort,
   TgaPollSummary,
@@ -59,7 +64,9 @@ export type TgaErrorCode =
   | 'not-a-poll'
   | 'poll-answer-not-found'
   | 'poll-unreadable'
-  | 'poll-no-voters';
+  | 'poll-no-voters'
+  | 'poll-draft-expired'
+  | 'poll-all-excluded';
 
 export class TgaError extends Error {
   readonly code: TgaErrorCode;
@@ -141,6 +148,7 @@ export type TgaImportResult = {
   budgetCents: number | null;
   added: number;
   alreadyIn: number;
+  excluded: number;
   total: number;
   pending: number;
   dmDelivered: number;
@@ -164,6 +172,7 @@ export class TgaService {
   readonly #steam: SteamWishlistPort;
   readonly #dms: DirectMessagePort;
   readonly #polls: PollSourcePort;
+  readonly #pollDrafts: PollImportDraftStore;
   readonly #random: () => number;
 
   constructor(
@@ -172,11 +181,13 @@ export class TgaService {
     dms: DirectMessagePort,
     polls: PollSourcePort,
     random: () => number = Math.random,
+    pollDrafts: PollImportDraftStore = new PollImportDraftStore(),
   ) {
     this.#store = store;
     this.#steam = steam;
     this.#dms = dms;
     this.#polls = polls;
+    this.#pollDrafts = pollDrafts;
     this.#random = random;
   }
 
@@ -278,12 +289,112 @@ export class TgaService {
     return { event: summarize(open), poll };
   }
 
+  async startPollImportReview(input: {
+    guildId: string;
+    organizerId: string;
+    ref: PollMessageRef;
+    answerId: number;
+    eventId?: string;
+  }): Promise<PollImportDraft> {
+    const open = await this.#requireOpen(input.guildId);
+    if (input.eventId && input.eventId !== open.id) {
+      throw new TgaError('signup-closed');
+    }
+    this.#requireOrganizer(open, input.organizerId);
+
+    const result = await this.#polls.readAnswerVoters(
+      input.guildId,
+      input.ref,
+      input.answerId,
+    );
+    if (!result.ok) {
+      throw new TgaError(pollReadError(result.reason));
+    }
+
+    const seen = new Set<string>();
+    const voters = result.voters.filter((voter) => {
+      if (!voter.userId || seen.has(voter.userId)) {
+        return false;
+      }
+      seen.add(voter.userId);
+      return true;
+    });
+    if (voters.length === 0) {
+      throw new TgaError('poll-no-voters');
+    }
+
+    return this.#pollDrafts.create({
+      guildId: open.guildId,
+      eventId: open.id,
+      eventName: open.name,
+      organizerId: input.organizerId,
+      answerText: result.answerText,
+      voters,
+    });
+  }
+
+  updatePollImportExclusions(input: {
+    guildId: string;
+    organizerId: string;
+    draftId: string;
+    excludedUserIds: readonly string[];
+  }): PollImportDraft {
+    const draft = this.#pollDrafts.setExcluded(
+      input.draftId,
+      { guildId: input.guildId, organizerId: input.organizerId },
+      input.excludedUserIds,
+    );
+    if (!draft) {
+      throw new TgaError('poll-draft-expired');
+    }
+    return draft;
+  }
+
+  async confirmPollImport(input: {
+    guildId: string;
+    organizerId: string;
+    draftId: string;
+  }): Promise<TgaImportResult> {
+    const owner = { guildId: input.guildId, organizerId: input.organizerId };
+    const draft = this.#pollDrafts.get(input.draftId, owner);
+    if (!draft) {
+      throw new TgaError('poll-draft-expired');
+    }
+
+    const included = includedVoterIds(draft);
+    if (included.length === 0) {
+      throw new TgaError('poll-all-excluded');
+    }
+
+    const result = await this.#importParticipants({
+      guildId: input.guildId,
+      organizerId: input.organizerId,
+      eventId: draft.eventId,
+      userIds: included,
+      excludedCount: draft.excludedUserIds.size,
+    });
+    this.#pollDrafts.delete(input.draftId, owner);
+    return result;
+  }
+
+  cancelPollImport(input: {
+    guildId: string;
+    organizerId: string;
+    draftId: string;
+  }): void {
+    this.#pollDrafts.delete(input.draftId, {
+      guildId: input.guildId,
+      organizerId: input.organizerId,
+    });
+  }
+
   async importPollAnswer(input: {
     guildId: string;
     organizerId: string;
     ref: PollMessageRef;
     answerId: number;
     eventId?: string;
+    excludeUserIds?: readonly string[];
   }): Promise<TgaImportResult> {
     const open = await this.#requireOpen(input.guildId);
     if (input.eventId && input.eventId !== open.id) {
@@ -301,7 +412,49 @@ export class TgaService {
     }
 
     const uniqueUserIds = [
-      ...new Set(voters.userIds.filter((userId) => userId.length > 0)),
+      ...new Set(
+        voters.voters
+          .map((voter) => voter.userId)
+          .filter((userId) => userId.length > 0),
+      ),
+    ];
+    if (uniqueUserIds.length === 0) {
+      throw new TgaError('poll-no-voters');
+    }
+
+    const excludedSet = new Set(input.excludeUserIds ?? []);
+    const includedUserIds = uniqueUserIds.filter(
+      (userId) => !excludedSet.has(userId),
+    );
+    const excludedCount = uniqueUserIds.length - includedUserIds.length;
+    if (includedUserIds.length === 0) {
+      throw new TgaError('poll-all-excluded');
+    }
+
+    return this.#importParticipants({
+      guildId: input.guildId,
+      organizerId: input.organizerId,
+      eventId: open.id,
+      userIds: includedUserIds,
+      excludedCount,
+    });
+  }
+
+  async #importParticipants(input: {
+    guildId: string;
+    organizerId: string;
+    eventId: string;
+    userIds: readonly string[];
+    excludedCount: number;
+  }): Promise<TgaImportResult> {
+    const open = await this.#requireOpen(input.guildId);
+    if (input.eventId !== open.id) {
+      throw new TgaError('signup-closed');
+    }
+    this.#requireOrganizer(open, input.organizerId);
+
+    const uniqueUserIds = [
+      ...new Set(input.userIds.filter((userId) => userId.length > 0)),
     ];
     if (uniqueUserIds.length === 0) {
       throw new TgaError('poll-no-voters');
@@ -346,6 +499,7 @@ export class TgaService {
       budgetCents: open.budgetCents,
       added: addedUserIds.length,
       alreadyIn: uniqueUserIds.length - addedUserIds.length,
+      excluded: input.excludedCount,
       total: all.length,
       pending,
       dmDelivered,

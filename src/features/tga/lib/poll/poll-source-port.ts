@@ -13,12 +13,18 @@ export type TgaPollSummary = {
   answers: PollAnswerOption[];
 };
 
+export type PollVoter = {
+  userId: string;
+  label: string;
+  username?: string;
+};
+
 export type ReadPollResult =
   | { ok: true; poll: TgaPollSummary }
   | { ok: false; reason: 'not-found' | 'not-a-poll' | 'unreadable' };
 
 export type ReadPollVotersResult =
-  | { ok: true; userIds: string[] }
+  | { ok: true; answerText: string; voters: PollVoter[] }
   | {
       ok: false;
       reason: 'not-found' | 'not-a-poll' | 'answer-not-found' | 'unreadable';

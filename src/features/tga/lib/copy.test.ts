@@ -3,6 +3,7 @@ import {
   formatInviteDm,
   formatJoined,
   formatPollImported,
+  formatPollImportPreview,
   formatShow,
   formatStatus,
   formatTgaError,
@@ -103,7 +104,7 @@ describe('poll import copy', () => {
     expect(dm).toContain('https://discord.com/channels/1/2/3');
   });
 
-  it('formats poll import summary with failed DM mentions', () => {
+  it('formats poll import summary with failed DM mentions and excluded count', () => {
     const text = formatPollImported({
       eventId: 'e1',
       eventName: 'Natal',
@@ -112,15 +113,35 @@ describe('poll import copy', () => {
       budgetCents: null,
       added: 3,
       alreadyIn: 1,
+      excluded: 2,
       total: 4,
       pending: 3,
       dmDelivered: 2,
       dmFailed: 1,
       dmFailedUserIds: ['999'],
     });
-    expect(text).toContain('3 pessoas novas entraram (1 já estavam)');
+    expect(text).toContain('3 pessoas novas entraram (1 já estava, 2 excluídas)');
     expect(text).toContain('4 no total (3 aguardando Steam)');
     expect(text).toContain('<@999>');
+  });
+
+  it('formats poll import preview with included and excluded mentions', () => {
+    const text = formatPollImportPreview({
+      id: 'd1',
+      guildId: 'g1',
+      eventId: 'e1',
+      eventName: 'Natal',
+      organizerId: 'org',
+      answerText: 'Sim',
+      voters: [
+        { userId: '1', label: 'Alice' },
+        { userId: '2', label: 'Bob' },
+        { userId: '3', label: 'Carol' },
+      ],
+      excludedUserIds: new Set(['2']),
+    });
+    expect(text).toContain('Incluir (2): <@1>, <@3>');
+    expect(text).toContain('Excluídos (1): <@2>');
   });
 
   it('formats pending show and linked join confirmation', () => {
