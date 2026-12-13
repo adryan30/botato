@@ -14,6 +14,10 @@ import type {
   PollSourcePort,
   TgaPollSummary,
 } from '../poll/poll-source-port.js';
+import {
+  formatEventRoleName,
+  type EventRolePort,
+} from '../role/event-role-port.js';
 import { repairCycle } from './repair-cycle.js';
 import {
   parseGiftIdeas,
@@ -85,6 +89,7 @@ export type TgaEventSummary = {
   name: string;
   channelId: string;
   messageId: string | null;
+  roleId: string | null;
 };
 
 export type TgaJoinResult = {
@@ -137,6 +142,7 @@ export type TgaStatusEntry = {
 export type TgaStatus = {
   eventName: string;
   status: 'open' | 'drawn';
+  roleId: string | null;
   entries: TgaStatusEntry[];
 };
 
@@ -145,6 +151,7 @@ export type TgaImportResult = {
   eventName: string;
   channelId: string;
   messageId: string | null;
+  roleId: string | null;
   budgetCents: number | null;
   added: number;
   alreadyIn: number;
@@ -154,6 +161,7 @@ export type TgaImportResult = {
   dmDelivered: number;
   dmFailed: number;
   dmFailedUserIds: string[];
+  roleFailed: number;
 };
 
 export type TgaDrawResult = {
@@ -172,6 +180,7 @@ export class TgaService {
   readonly #steam: SteamWishlistPort;
   readonly #dms: DirectMessagePort;
   readonly #polls: PollSourcePort;
+  readonly #roles: EventRolePort;
   readonly #pollDrafts: PollImportDraftStore;
   readonly #random: () => number;
 
@@ -180,6 +189,7 @@ export class TgaService {
     steam: SteamWishlistPort,
     dms: DirectMessagePort,
     polls: PollSourcePort,
+    roles: EventRolePort,
     random: () => number = Math.random,
     pollDrafts: PollImportDraftStore = new PollImportDraftStore(),
   ) {
@@ -187,6 +197,7 @@ export class TgaService {
     this.#steam = steam;
     this.#dms = dms;
     this.#polls = polls;
+    this.#roles = roles;
     this.#pollDrafts = pollDrafts;
     this.#random = random;
   }
@@ -225,6 +236,7 @@ export class TgaService {
       status: 'open',
       channelId: input.channelId,
       messageId: null,
+      roleId: null,
       budgetCents,
       inviteOnly: false,
       createdAt: new Date(),
@@ -237,6 +249,15 @@ export class TgaService {
         throw new TgaError('event-already-open');
       }
       throw error;
+    }
+
+    const roleId = await this.#roles.create(
+      input.guildId,
+      formatEventRoleName(name),
+    );
+    if (roleId) {
+      await this.#store.setRoleId(event.id, roleId);
+      event.roleId = roleId;
     }
 
     return summarize(event);
@@ -491,11 +512,30 @@ export class TgaService {
     const all = await this.#store.listParticipants(open.id);
     const pending = all.filter((participant) => !hasLinkedSteam(participant)).length;
 
+    const { roleId, created } = await this.#ensureRole(open);
+    let roleFailed = 0;
+    if (roleId) {
+      const roleTargets = created
+        ? all.map((participant) => participant.userId)
+        : addedUserIds;
+      for (const userId of roleTargets) {
+        const assigned = await this.#roles.addMember(
+          open.guildId,
+          roleId,
+          userId,
+        );
+        if (!assigned) {
+          roleFailed += 1;
+        }
+      }
+    }
+
     return {
       eventId: open.id,
       eventName: open.name,
       channelId: open.channelId,
       messageId: open.messageId,
+      roleId,
       budgetCents: open.budgetCents,
       added: addedUserIds.length,
       alreadyIn: uniqueUserIds.length - addedUserIds.length,
@@ -505,6 +545,7 @@ export class TgaService {
       dmDelivered,
       dmFailed: dmFailedUserIds.length,
       dmFailedUserIds,
+      roleFailed,
     };
   }
 
@@ -544,6 +585,18 @@ export class TgaService {
       wishlistUrl,
     });
 
+    if (outcome === 'inserted' || outcome === 'linked') {
+      const { roleId, created } = await this.#ensureRole(open);
+      if (roleId) {
+        const targets = created
+          ? [...new Set([...signups.map((signup) => signup.userId), input.userId])]
+          : [input.userId];
+        for (const userId of targets) {
+          await this.#roles.addMember(open.guildId, roleId, userId);
+        }
+      }
+    }
+
     return {
       eventName: open.name,
       steamId64,
@@ -562,6 +615,9 @@ export class TgaService {
       const removed = await this.#store.deleteParticipant(open.id, input.userId);
       if (!removed) {
         throw new TgaError('not-participant');
+      }
+      if (open.roleId) {
+        await this.#roles.removeMember(open.guildId, open.roleId, input.userId);
       }
       return { eventName: open.name, repaired: false, dmDelivered: null };
     }
@@ -585,6 +641,9 @@ export class TgaService {
       if (!removed) {
         throw new TgaError('participant-missing');
       }
+      if (open.roleId) {
+        await this.#roles.removeMember(open.guildId, open.roleId, input.userId);
+      }
       return { eventName: open.name, repaired: false, dmDelivered: null };
     }
 
@@ -606,7 +665,8 @@ export class TgaService {
     if (!cancelled) {
       throw new TgaError('no-open-event');
     }
-    return summarize({ ...open, status: 'cancelled' });
+    const roleId = await this.#deleteRole(open);
+    return summarize({ ...open, status: 'cancelled', roleId });
   }
 
   async end(input: {
@@ -622,7 +682,8 @@ export class TgaService {
     if (!ended) {
       throw new TgaError('no-drawn-event');
     }
-    return summarize({ ...drawn, status: 'ended' });
+    const roleId = await this.#deleteRole(drawn);
+    return summarize({ ...drawn, status: 'ended', roleId });
   }
 
   async draw(input: {
@@ -822,6 +883,7 @@ export class TgaService {
     return {
       eventName: event.name,
       status: event.status === 'drawn' ? 'drawn' : 'open',
+      roleId: event.roleId,
       entries: signups.map((signup) => ({
         userId: signup.userId,
         steamId64: signup.steamId64,
@@ -857,6 +919,9 @@ export class TgaService {
     if (!applied) {
       throw new TgaError('match-missing');
     }
+    if (event.roleId) {
+      await this.#roles.removeMember(event.guildId, event.roleId, userId);
+    }
 
     const target = await this.#store.getParticipant(
       event.id,
@@ -886,6 +951,35 @@ export class TgaService {
       await this.#store.markDmDelivered(event.id, repair.giverUserId);
     }
     return { eventName: event.name, repaired: true, dmDelivered: sent };
+  }
+
+  async #ensureRole(
+    event: TgaEventRecord,
+  ): Promise<{ roleId: string | null; created: boolean }> {
+    if (event.roleId) {
+      return { roleId: event.roleId, created: false };
+    }
+    const roleId = await this.#roles.create(
+      event.guildId,
+      formatEventRoleName(event.name),
+    );
+    if (!roleId) {
+      return { roleId: null, created: false };
+    }
+    await this.#store.setRoleId(event.id, roleId);
+    return { roleId, created: true };
+  }
+
+  async #deleteRole(event: TgaEventRecord): Promise<string | null> {
+    if (!event.roleId) {
+      return null;
+    }
+    const deleted = await this.#roles.delete(event.guildId, event.roleId);
+    if (!deleted) {
+      return event.roleId;
+    }
+    await this.#store.setRoleId(event.id, null);
+    return null;
   }
 
   async #snapshotIdeas(
@@ -983,6 +1077,7 @@ function summarize(event: TgaEventRecord): TgaEventSummary {
     name: event.name,
     channelId: event.channelId,
     messageId: event.messageId,
+    roleId: event.roleId,
   };
 }
 

@@ -130,6 +130,7 @@ export async function updateSignupPost(
     await channel.messages.edit(post.messageId, {
       content: options.content,
       components: options.components ?? [],
+      allowedMentions: { parse: [] },
     });
   } catch {
     return;

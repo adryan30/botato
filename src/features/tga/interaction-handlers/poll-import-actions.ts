@@ -63,7 +63,12 @@ export class TgaPollImportActionsHandler extends InteractionHandler {
       });
 
       await updateSignupPost(interaction.client, result, {
-        content: formatCreatePost(result.eventName, result.budgetCents, true),
+        content: formatCreatePost(
+          result.eventName,
+          result.budgetCents,
+          true,
+          result.roleId,
+        ),
         components: [joinButtonRow(result.eventId, true)],
       });
 

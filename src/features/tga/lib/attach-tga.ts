@@ -6,6 +6,7 @@ import './container-augment.js';
 import { DrizzleTgaStore } from './event/drizzle-tga-store.js';
 import { TgaService } from './event/tga-service.js';
 import { DiscordPollSource } from './poll/discord-poll-source.js';
+import { DiscordEventRole } from './role/discord-event-role.js';
 import { SteamWishlistClient } from './steam/steam-wishlist-client.js';
 
 export function attachTgaFeature(client: Client, db: BotatoDb): TgaService {
@@ -14,6 +15,7 @@ export function attachTgaFeature(client: Client, db: BotatoDb): TgaService {
     new SteamWishlistClient(),
     new DiscordDirectMessage(client),
     new DiscordPollSource(client),
+    new DiscordEventRole(client),
   );
   container.tga = tga;
   return tga;

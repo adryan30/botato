@@ -192,8 +192,9 @@ export class TgaCommand extends Subcommand {
         budgetCents,
       });
       await interaction.reply({
-        content: formatCreatePost(event.name, budgetCents),
+        content: formatCreatePost(event.name, budgetCents, false, event.roleId),
         components: [joinButtonRow(event.id)],
+        allowedMentions: { parse: [] },
       });
       try {
         const message = await interaction.fetchReply();
@@ -205,6 +206,12 @@ export class TgaCommand extends Subcommand {
         await interaction.followUp({
           content: formatPollPrompt(event.name, poll.question),
           components: [pollAnswerSelectRow(event.id, poll)],
+          flags: MessageFlags.Ephemeral,
+        });
+      } else if (!event.roleId) {
+        await interaction.followUp({
+          content:
+            'Cargo temporário não criado (verifique se o Botato tem permissão de Gerenciar Cargos).',
           flags: MessageFlags.Ephemeral,
         });
       }

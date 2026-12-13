@@ -86,9 +86,11 @@ export function formatCreatePost(
   eventName: string,
   budgetCents: number | null,
   inviteOnly = false,
+  roleId: string | null = null,
 ): string {
   const budget =
     budgetCents === null ? [] : [`Teto de ${formatReais(budgetCents)}.`];
+  const role = roleId === null ? [] : [`Cargo: <@&${roleId}>`];
   const intro = inviteOnly
     ? 'Troca Generosa de Ativos — lista fechada pela enquete. Se você está na lista, mande o link do seu perfil Steam ou da sua wishlist.'
     : 'Troca Generosa de Ativos. Entre com o link do seu perfil Steam ou da sua wishlist.';
@@ -98,6 +100,7 @@ export function formatCreatePost(
     intro,
     'A wishlist precisa estar pública e ter pelo menos um jogo.',
     ...budget,
+    ...role,
     '',
     'No sorteio, o Botato manda no privado quem você tirou, o link da wishlist e alguns preços.',
   ].join('\n');
@@ -237,6 +240,18 @@ export function formatPollImported(result: TgaImportResult): string {
         `DMs de aviso: ${result.dmDelivered} enviadas, ${result.dmFailed} não chegaram (${formatMentionList(result.dmFailedUserIds, 20)}).`,
       );
     }
+  }
+
+  if (result.roleId) {
+    lines.push(
+      result.roleFailed > 0
+        ? `Cargo: <@&${result.roleId}> (${result.roleFailed} sem cargo).`
+        : `Cargo: <@&${result.roleId}>`,
+    );
+  } else {
+    lines.push(
+      'Cargo temporário não criado (verifique se o Botato tem permissão de Gerenciar Cargos).',
+    );
   }
 
   return lines.join('\n');
@@ -438,8 +453,15 @@ export type TgaStatusTable = {
 export function formatStatus(status: TgaStatus): TgaStatusTable {
   const phase = status.status === 'open' ? 'aberta' : 'sorteada';
   const title = `${status.eventName} — ${phase}`;
+  const roleLine = status.roleId ? `Cargo: <@&${status.roleId}>` : null;
   if (status.entries.length === 0) {
-    return { title, description: 'Ninguém entrou ainda.', columns: [] };
+    return {
+      title,
+      description: [roleLine, 'Ninguém entrou ainda.']
+        .filter((line): line is string => line !== null)
+        .join('\n'),
+      columns: [],
+    };
   }
 
   const columns = [
@@ -469,12 +491,17 @@ export function formatStatus(status: TgaStatus): TgaStatusTable {
     status.status === 'open'
       ? status.entries.filter((entry) => !entry.wishlistUrl).length
       : 0;
-  const description =
+  const pendingLine =
     pending === 0
       ? null
       : pending === 1
         ? `1 de ${status.entries.length} ainda não mandou a Steam.`
         : `${pending} de ${status.entries.length} ainda não mandaram a Steam.`;
+  const descriptionParts = [roleLine, pendingLine].filter(
+    (line): line is string => line !== null,
+  );
+  const description =
+    descriptionParts.length > 0 ? descriptionParts.join('\n') : null;
 
   return {
     title,

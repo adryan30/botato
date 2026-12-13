@@ -63,6 +63,13 @@ export class FakeTgaStore implements TgaStore {
     }
   }
 
+  async setRoleId(eventId: string, roleId: string | null): Promise<void> {
+    const event = this.events.find((candidate) => candidate.id === eventId);
+    if (event) {
+      event.roleId = roleId;
+    }
+  }
+
   async importParticipants(
     eventId: string,
     userIds: readonly string[],

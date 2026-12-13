@@ -30,6 +30,7 @@ export class DrizzleTgaStore implements TgaStore {
         status: event.status,
         channelId: event.channelId,
         messageId: event.messageId,
+        roleId: event.roleId,
         budgetCents: event.budgetCents,
         inviteOnly: event.inviteOnly,
         createdAt: event.createdAt,
@@ -82,6 +83,13 @@ export class DrizzleTgaStore implements TgaStore {
     await this.#db
       .update(tgaEvents)
       .set({ messageId })
+      .where(eq(tgaEvents.id, eventId));
+  }
+
+  async setRoleId(eventId: string, roleId: string | null): Promise<void> {
+    await this.#db
+      .update(tgaEvents)
+      .set({ roleId })
       .where(eq(tgaEvents.id, eventId));
   }
 
@@ -377,6 +385,7 @@ function toEvent(row: typeof tgaEvents.$inferSelect): TgaEventRecord {
     status: asStatus(row.status),
     channelId: row.channelId,
     messageId: row.messageId,
+    roleId: row.roleId,
     budgetCents: row.budgetCents,
     inviteOnly: row.inviteOnly,
     createdAt: row.createdAt,

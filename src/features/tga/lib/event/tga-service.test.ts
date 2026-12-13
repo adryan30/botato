@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { FakeDirectMessage } from '../delivery/fake-direct-message.js';
 import { FakePollSource } from '../poll/fake-poll-source.js';
+import { FakeEventRole } from '../role/fake-event-role.js';
 import { FakeSteamWishlist } from '../steam/fake-steam-wishlist.js';
 import { FakeTgaStore } from './fake-tga-store.js';
 import { TgaError, TgaService } from './tga-service.js';
@@ -21,8 +22,9 @@ function setup(random: () => number = () => 0) {
   const steam = new FakeSteamWishlist();
   const dms = new FakeDirectMessage();
   const polls = new FakePollSource();
-  const service = new TgaService(store, steam, dms, polls, random);
-  return { store, steam, dms, polls, service };
+  const roles = new FakeEventRole();
+  const service = new TgaService(store, steam, dms, polls, roles, random);
+  return { store, steam, dms, polls, roles, service };
 }
 
 function allow(steam: FakeSteamWishlist, steamId: string) {
@@ -793,6 +795,110 @@ describe('TgaService', () => {
     await expect(join(service, 'c', steamC)).resolves.toMatchObject({
       steamId64: steamC,
     });
+  });
+
+  it('creates an ephemeral role, syncs join/import/leave/remove, and deletes it on end or cancel', async () => {
+    const { service, steam, polls, roles } = setup();
+    const event = await create(service, 'Natal');
+    expect(event.roleId).toBe('role-1');
+    expect(roles.roles.get('role-1')?.name).toBe('TGA — Natal');
+
+    polls.setPoll(
+      guildId,
+      {
+        channelId,
+        messageId: pollMessageId,
+        question: 'Participa?',
+        answers: [{ id: 1, text: 'Sim', voteCount: 4 }],
+      },
+      { 1: ['a', 'b', 'c', 'd'] },
+    );
+
+    const draft = await service.startPollImportReview({
+      guildId,
+      organizerId,
+      eventId: event.id,
+      ref: { channelId, messageId: pollMessageId },
+      answerId: 1,
+    });
+    service.updatePollImportExclusions({
+      guildId,
+      organizerId,
+      draftId: draft.id,
+      excludedUserIds: ['d'],
+    });
+    const imported = await service.confirmPollImport({
+      guildId,
+      organizerId,
+      draftId: draft.id,
+    });
+    expect(imported.roleId).toBe('role-1');
+    expect(imported.roleFailed).toBe(0);
+    expect([...(roles.roles.get('role-1')?.members ?? [])]).toEqual([
+      'a',
+      'b',
+      'c',
+    ]);
+
+    await service.remove({ guildId, organizerId, userId: 'c' });
+    expect([...(roles.roles.get('role-1')?.members ?? [])]).toEqual(['a', 'b']);
+
+    await service.cancel({ guildId, organizerId });
+    expect(roles.roles.has('role-1')).toBe(false);
+    expect(roles.deletedRoleIds).toEqual(['role-1']);
+
+    // New event: open signups -> draw -> post-draw leave -> end
+    const second = await create(service, 'TGA 2026');
+    expect(second.roleId).toBe('role-2');
+    expect(roles.roles.get('role-2')?.name).toBe('TGA 2026');
+
+    allow(steam, steamA);
+    allow(steam, steamB);
+    allow(steam, steamC);
+    await join(service, 'a', steamA);
+    await join(service, 'b', steamB);
+    await join(service, 'c', steamC);
+    expect([...(roles.roles.get('role-2')?.members ?? [])]).toEqual([
+      'a',
+      'b',
+      'c',
+    ]);
+
+    await service.draw({ guildId, organizerId });
+    expect(roles.roles.has('role-2')).toBe(true);
+
+    await service.leave({ guildId, userId: 'b' });
+    expect([...(roles.roles.get('role-2')?.members ?? [])]).toEqual([
+      'a',
+      'c',
+    ]);
+
+    const status = await service.status({ guildId, organizerId });
+    expect(status.roleId).toBe('role-2');
+
+    await service.end({ guildId, organizerId });
+    expect(roles.roles.has('role-2')).toBe(false);
+    expect(roles.deletedRoleIds).toEqual(['role-1', 'role-2']);
+  });
+
+  it('degrades gracefully when role creation fails and backfills if permissions are granted later', async () => {
+    const { service, steam, roles } = setup();
+    roles.failCreate = true;
+
+    const event = await create(service, 'Natal');
+    expect(event.roleId).toBeNull();
+
+    allow(steam, steamA);
+    allow(steam, steamB);
+    await join(service, 'a', steamA);
+    expect(roles.roles.size).toBe(0);
+
+    // Permissions granted later: next join creates role and backfills existing participants
+    roles.failCreate = false;
+    await join(service, 'b', steamB);
+    expect(roles.roles.size).toBe(1);
+    const createdRole = [...roles.roles.values()][0];
+    expect(createdRole?.members).toEqual(new Set(['a', 'b']));
   });
 });
 
